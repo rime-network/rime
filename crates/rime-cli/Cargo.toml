@@ -10,6 +10,10 @@ publish.workspace = true
 name = "rime"
 path = "src/main.rs"
 
+[features]
+# Join devnet (fast blocks, short puzzle rounds) instead of the T0 testnet.
+devnet = []
+
 [dependencies]
 randomx-rs = "=1.6.0"
 rime-chain = { path = "../rime-chain" }

@@ -41,6 +41,18 @@ pub const DEVNET: Params = Params {
     puzzle: Rules { k: 60, commit: 36, quiet: 6, lag: 6, confirm: 6, n: 1024 },
 };
 
+/// The T0 public testnet: production puzzle rules and coinbase maturity, with a minimum
+/// difficulty of 256 hashes per block. It has no value and may be reset with a new genesis.
+pub const TESTNET: Params = Params {
+    name: "testnet-t0",
+    hrp: "trime",
+    limit: Target(0x20_010000),
+    genesis_time: 1_797_120_000,
+    maturity: 100,
+    lattice_sunset: None,
+    puzzle: puzzle::MAIN,
+};
+
 impl Params {
     /// Hashes every consensus parameter, so chains with different rules can never share signatures,
     /// puzzle entries, or PoW keys.

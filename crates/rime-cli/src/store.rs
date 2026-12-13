@@ -18,7 +18,7 @@ pub fn now() -> u64 {
 }
 
 pub fn dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("RIME_DIR").unwrap_or("devnet".into()))
+    PathBuf::from(std::env::var_os("RIME_DIR").unwrap_or(crate::NET.name.into()))
 }
 
 /// Returns the local RPC address if a node holds the data directory lock.

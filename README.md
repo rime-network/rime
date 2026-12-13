@@ -2,7 +2,7 @@
 
 Rime is an experimental quantum-resistant proof-of-work chain with a UTXO ledger. RandomX secures the chain. A separate puzzle contest awards up to 2% of the subsidy and has no role in fork choice.
 
-**Unaudited. Devnet and testnet coins have no value.** This build runs on devnet. Transport is plaintext and wallet seeds are unencrypted. Use fresh test wallets only. The T0 public testnet can reset at any time. T1 starts with a new genesis and no carried balances after the remaining work in [RFC 0001](docs/rfc/0001-public-testnet.md).
+**Unaudited. Test coins have no value.** This build joins the T0 public testnet (addresses start with `trime1`). Transport is plaintext and wallet seeds are unencrypted. Use fresh test wallets only. The T0 public testnet can reset at any time. T1 starts with a new genesis and no carried balances after the remaining work in [RFC 0001](docs/rfc/0001-public-testnet.md).
 
 ## Build and mine
 
@@ -12,12 +12,12 @@ Use Rust 1.89+ and CMake. From the repository root, run
 cargo build --release
 export PATH="$PWD/target/release:$PATH"
 rime new miner.wallet
-rime node --listen 127.0.0.1:9333 --mine miner.wallet --threads 2
+rime node --peer seed.rime.network:9333 --mine miner.wallet --threads 2
 ```
 
 Light mining uses about 256 MiB per thread. Add `--fast` to build a shared 2 GiB dataset on all cores for roughly 6× the speed. The node verifies blocks found in fast mode in light mode before acceptance.
 
-Leave the node running. In each new terminal, use the same directory and repeat the PATH export. Node data defaults to `./devnet`. To override it, set the same `RIME_DIR` in every terminal before starting. Wallet paths are separate. Local commands find the running node through its data directory.
+Leave the node running. In each new terminal, use the same directory and repeat the PATH export. Node data defaults to `./testnet-t0`. To override it, set the same `RIME_DIR` in every terminal before starting. Wallet paths are separate. Local commands find the running node through its data directory.
 
 ## Check balances and send
 
@@ -28,7 +28,7 @@ rime new recipient.wallet
 rime address recipient.wallet
 ```
 
-Devnet mining rewards mature after 10 blocks. Once funds are available, replace `<address>` with the first line printed by the address command.
+Mining rewards mature after 100 blocks. To get test coins sooner, use the faucet at https://faucet.rime.network. Once funds are available, replace `<address>` with the first line printed by the address command.
 
 ```sh
 rime send miner.wallet <address> 1
@@ -41,7 +41,7 @@ Use a fresh index for each payment. Keep the wallet’s `.exposed` log. Never re
 
 ## Enter a puzzle
 
-Run `rime puzzle status` and wait for a commit window. Round 0 is closed. Devnet rounds last 60 blocks and use 1,024 points. The [whitepaper](docs/whitepaper.md#83-puzzle-track-rules) describes the 180-block MAIN rules.
+Run `rime puzzle status` and wait for a commit window. Round 0 is closed. Each round lasts 180 blocks (about 6 hours) and uses 16,384 points; the [whitepaper](docs/whitepaper.md#83-puzzle-track-rules) gives the rules. For a local devnet with 60-block rounds, build with `cargo build --release --features devnet`.
 
 ```sh
 rime puzzle instance points.json

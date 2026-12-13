@@ -13,6 +13,10 @@ use rime_chain::block::SignedTx;
 use rime_chain::chain::{BlockError, COIN, Chain, DEVNET, Params};
 
 /// The network this build joins.
+/// The network this binary joins: the T0 testnet, or devnet when built with `--features devnet`.
+#[cfg(not(feature = "devnet"))]
+pub const NET: Params = rime_chain::chain::TESTNET;
+#[cfg(feature = "devnet")]
 pub const NET: Params = DEVNET;
 use rime_chain::pow::Pow;
 use rime_core::alg::LATTICE;
@@ -39,7 +43,7 @@ wallet:
   rime sign <wallet> <index> <daily|backup|vault> <message> <signature-file>
   rime verify <address> <message> <signature-file> [--lattice-broken]
 
-devnet (data directory: ./devnet, override with RIME_DIR):
+node (joins the T0 testnet; data directory ./testnet-t0, override with RIME_DIR):
   rime node [--listen host:port] [--peer host:port]... [--mine <wallet>] [--threads N] [--fast]
                                               run a node (default: 0.0.0.0:9333)
   rime mine <wallet> [blocks]                  mine blocks offline
@@ -55,7 +59,7 @@ devnet (data directory: ./devnet, override with RIME_DIR):
                                               serve a testnet faucet paid from <wallet>
 balance, send, status, and puzzle use local RPC when the node is running.
 
-warning: experimental software\nwallet seeds are unencrypted and devnet coins have no value.";
+warning: experimental software\nwallet seeds are unencrypted and test coins have no value. The testnet may be reset at any time.";
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -371,13 +375,13 @@ fn status(full: bool) -> Res {
     Ok(())
 }
 
-/// Demonstrates mining, transfers, lattice sunset, and recovery on an in-memory devnet.
+/// Demonstrates mining, transfers, lattice sunset, and recovery on an in-memory devnet, whatever network the binary joins.
 fn demo() -> Res {
     const SUNSET: u32 = 14;
     let (mut me, mut friend) = ([0; 32], [0; 32]);
     OsRng.try_fill_bytes(&mut me)?;
     OsRng.try_fill_bytes(&mut friend)?;
-    let mut c = Chain::new(Params { lattice_sunset: Some(SUNSET), ..NET });
+    let mut c = Chain::new(Params { lattice_sunset: Some(SUNSET), ..DEVNET });
     let cid = c.chain_id();
     let (mut pow, mut ex) = (Pow::default(), Exposure::memory());
     let mut block = |c: &mut Chain, txs: &[SignedTx]| -> Res {
