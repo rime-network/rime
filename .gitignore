@@ -1,0 +1,8 @@
+target/
+devnet/
+*.wallet
+*.wallet.exposed
+*.wallet.jobs
+site/node_modules/
+site/dist/
+.claude/

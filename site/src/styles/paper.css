@@ -1,0 +1,47 @@
+.reader {
+  display: grid;
+  grid-template-columns: 242px minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(36px, 6vw, 88px);
+  padding-block: 68px 120px;
+}
+.contents { position: sticky; top: calc(var(--bar) + 32px); color: var(--muted); font-size: .9rem; }
+.contents > span { display: block; padding-bottom: 14px; color: var(--text); font-weight: 600; }
+.contents button { display: none; }
+.contents nav { position: relative; overflow: auto; max-height: calc(100dvh - var(--bar) - 110px); scrollbar-width: thin; scrollbar-color: #404040 transparent; }
+.contents a { display: block; padding: 6px 12px 6px 0; text-decoration: none; line-height: 1.55; }
+.contents a:focus-visible { outline-offset: -2px; }
+.contents .sub { padding-left: 16px; font-size: .825rem; }
+.contents a[aria-current], .paper a { color: var(--accent); }
+.paper { min-width: 0; overflow-wrap: anywhere; line-height: 1.95; }
+.paper h1 { font-size: clamp(1.85rem, 3vw, 2.65rem); margin-bottom: 24px; }
+.paper h2 { margin: 76px 0 28px; }
+.paper h3 { margin: 48px 0 24px; font-size: 1.35rem; }
+.paper :is(h2, h3) a { color: inherit; text-decoration: none; }
+.paper :is(h2, h3) a:hover { color: var(--accent); }
+.paper p, .paper ul, .paper ol { margin-block: 16px; }
+.paper ul, .paper ol { padding-inline-start: 1.5em; }
+.paper li + li { margin-top: 10px; }
+.paper li::marker { color: var(--muted); }
+.paper blockquote { border-left: 2px solid var(--accent); padding-left: 20px; margin-block: 30px; }
+.paper blockquote p { color: var(--muted); }
+.paper hr { border: 0; border-top: 1px solid var(--line); margin: 60px 0; }
+.paper hr + h2 { margin-top: 0; }
+.paper .table-scroll, .paper pre { margin: 26px 0; }
+.paper table { line-height: 1.7; overflow-wrap: normal; }
+.paper td { min-width: 6rem; }
+.paper td:first-child { min-width: 8rem; color: var(--text); }
+.paper td code { white-space: nowrap; }
+.paper tr:hover { background: #0e0e0e; }
+@media (max-width: 940px) {
+  .reader { display: block; padding-block: 0 80px; }
+  .contents { top: var(--bar); z-index: 2; background: var(--bg); margin-bottom: 40px; border-bottom: 1px solid var(--line); }
+  .contents > span, .contents nav { display: none; }
+  .contents button { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 10px 0; color: var(--text); }
+  .contents button span { font: 1.2rem var(--mono); color: var(--accent); }
+  .contents .expanded { display: block; position: absolute; inset: 100% 0 auto; padding: 10px 8px; background: var(--surface); box-shadow: 0 20px 40px #0008; }
+  .contents a { padding-block: 10px; }
+  .paper [id^="sec-"] { scroll-margin-top: calc(var(--bar) + 72px); }
+  .paper h2 { margin-top: 54px; }
+  .paper td { min-width: 7rem; }
+}

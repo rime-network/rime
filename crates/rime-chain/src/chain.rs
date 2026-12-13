@@ -1,0 +1,652 @@
+//! Chain state, consensus rules, the UTXO set, and block production.
+use crate::block::{Block, Header, Mmr, SignedTx};
+use crate::pow::{Pow, Target, asert, key_height, pow_key};
+use crate::puzzle::{self, Entry, Phase, REVEAL_VCOST, RoundState, Rules};
+use rime_core::alg::LATTICE;
+use rime_core::hash::{H48, h};
+use rime_core::puzzle::{Instance, prizes};
+use rime_core::tx::{Aux, Input, Output, POLICY_V0, Prevout, Tx};
+use std::collections::{HashMap, HashSet};
+
+pub const COIN: u64 = 100_000_000;
+pub const MAX_WEIGHT: usize = 2_000_000;
+pub const MAX_VCOST: u32 = 300_000;
+const HALVING: u32 = 1_051_200;
+pub const MAX_FUTURE: u64 = 240;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Params {
+    /// Network name, committed to by the chain ID.
+    pub name: &'static str,
+    /// Address prefix, such as `rime` for mainnet.
+    pub hrp: &'static str,
+    /// Target at genesis and at minimum difficulty.
+    pub limit: Target,
+    pub genesis_time: u64,
+    pub maturity: u32,
+    /// Height at which lattice signatures sunset (5.3).
+    pub lattice_sunset: Option<u32>,
+    pub puzzle: Rules,
+}
+
+/// Devnet averages 16 hashes per block. Coinbase outputs mature after 10 blocks instead of 100.
+/// Each 60-block round uses 1,024 points and spans 36 commit, 6 quiet, and 18 reveal blocks. See [`puzzle::MAIN`].
+pub const DEVNET: Params = Params {
+    name: "devnet",
+    hrp: "drime",
+    limit: Target(0x20_100000),
+    genesis_time: 1_796_706_000,
+    maturity: 10,
+    lattice_sunset: None,
+    puzzle: Rules { k: 60, commit: 36, quiet: 6, lag: 6, confirm: 6, n: 1024 },
+};
+
+impl Params {
+    /// Hashes every consensus parameter, so chains with different rules can never share signatures,
+    /// puzzle entries, or PoW keys.
+    pub fn chain_id(&self) -> H48 {
+        let r = &self.puzzle;
+        let mut o = vec![];
+        o.extend((self.name.len() as u8).to_le_bytes());
+        o.extend(self.name.as_bytes());
+        o.extend((self.hrp.len() as u8).to_le_bytes());
+        o.extend(self.hrp.as_bytes());
+        o.extend(self.limit.0.to_le_bytes());
+        o.extend(self.genesis_time.to_le_bytes());
+        o.extend(self.maturity.to_le_bytes());
+        o.extend(self.lattice_sunset.unwrap_or(u32::MAX).to_le_bytes());
+        for v in [r.k, r.commit, r.quiet, r.lag, r.confirm, r.n as u32] {
+            o.extend(v.to_le_bytes());
+        }
+        h("RIME/chain-id", &[&o])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockError {
+    Header(&'static str),
+    /// The timestamp is too far in the future. May succeed later.
+    Future,
+    /// The transactions do not match the header's commitments. Says nothing about the header itself.
+    Body,
+    Pow,
+    Coinbase,
+    /// Block weight or verification cost exceeds the limit.
+    TooBig,
+    /// An input references a missing, spent, or immature output.
+    MissingCoin,
+    Tx(rime_core::Error),
+    RandomX(String),
+}
+
+impl BlockError {
+    /// Whether the failure is a property of the block id, so the id can be cached as invalid.
+    /// `Body` comes from a mismatched body that a peer can resend correctly; `Future` and
+    /// `RandomX` may pass on retry.
+    pub fn is_permanent(&self) -> bool {
+        !matches!(self, BlockError::Future | BlockError::Body | BlockError::RandomX(_))
+    }
+}
+
+impl From<rime_core::Error> for BlockError {
+    fn from(e: rime_core::Error) -> Self {
+        BlockError::Tx(e)
+    }
+}
+
+pub type Outpoint = (H48, u32);
+
+#[derive(Debug, Clone, Copy)]
+pub struct Coin {
+    pub prev: Prevout,
+    pub coinbase: bool,
+}
+
+/// Puzzle records a block added to its round, kept as a delta rather than a copy of the round.
+#[derive(Default)]
+struct RoundDelta {
+    commits: HashMap<(H48, u8), puzzle::Commit>,
+    revealed: HashSet<(H48, u8)>,
+    entries: Vec<Entry>,
+}
+
+/// Records a block added to round `round`: new commits, newly revealed commits, and appended entries.
+struct RoundUndo {
+    round: u32,
+    added: Vec<(H48, u8)>,
+    revealed: Vec<(H48, u8)>,
+    entries: usize,
+}
+
+/// State needed to disconnect one block.
+#[derive(Default)]
+struct Undo {
+    spent: Vec<(Outpoint, Coin)>,
+    created: Vec<Outpoint>,
+    mmr: Mmr,
+    puzzle: Option<RoundUndo>,
+    /// The round this block settled, removed from active state.
+    settled: Option<(u32, RoundState)>,
+}
+
+pub struct Chain {
+    pub params: Params,
+    chain_id: H48,
+    blocks: Vec<Block>,
+    ids: Vec<H48>,
+    index: HashMap<H48, u32>,
+    /// Cumulative work through each height.
+    works: Vec<u128>,
+    utxo: HashMap<Outpoint, Coin>,
+    mmr: Mmr,
+    undo: Vec<Undo>,
+    /// Lowest block count reached by a rewind since the last `take_rewind`.
+    rewind: Option<usize>,
+    /// Rounds with commits that have not settled yet.
+    rounds: HashMap<u32, RoundState>,
+}
+
+/// Stages UTXO changes until the entire block passes validation.
+struct View<'a> {
+    chain: &'a Chain,
+    height: u32,
+    created: HashMap<Outpoint, Coin>,
+    spent: HashSet<Outpoint>,
+    weight: usize,
+    vcost: u32,
+    fees: u64,
+    /// Index of the next transaction in the block, starting with 0 for the coinbase.
+    pos: u32,
+    /// Puzzle records added so far in this block.
+    round: RoundDelta,
+    instance: Option<(Instance, u64)>,
+    /// Mempool views skip block weight and cost limits; block capacity is applied by the template.
+    unbounded: bool,
+    /// Off while replaying transactions whose signatures were verified on admission.
+    check_sigs: bool,
+}
+
+enum Change {
+    Commit((H48, u8), puzzle::Commit),
+    Reveal((H48, u8), Entry),
+}
+
+impl View<'_> {
+    /// Looks up a commit in this block or earlier ones, and whether it has been revealed.
+    fn commit(&self, r: u32, key: &(H48, u8)) -> Option<(&puzzle::Commit, bool)> {
+        let c = self.round.commits.get(key).or_else(|| self.chain.rounds.get(&r)?.commits.get(key))?;
+        Some((c, c.revealed || self.round.revealed.contains(key)))
+    }
+
+    /// Validates puzzle records and returns the proposed changes and verification cost.
+    fn puzzle(&mut self, t: &SignedTx) -> Result<(Vec<Change>, u32), BlockError> {
+        let bad = BlockError::Tx(rime_core::Error::Puzzle);
+        let rules = self.chain.params.puzzle;
+        let (h, r, phase) = (self.height, rules.round(self.height), rules.phase(self.height));
+        let (mut out, mut cost, mut k) = (vec![], 0, 0);
+        let txid = t.tx.txid();
+        for (a, aux) in t.tx.aux.iter().enumerate() {
+            match aux {
+                Aux::Commit { round, commitment } => {
+                    if *round != r || phase != Phase::Commit {
+                        return Err(bad);
+                    }
+                    let c = puzzle::Commit { commitment: *commitment, order: (h, self.pos, a as u8), revealed: false };
+                    out.push(Change::Commit((txid, a as u8), c));
+                }
+                Aux::Reveal { round, commit_txid, aux_index } => {
+                    if *round != r || phase != Phase::Reveal {
+                        return Err(bad);
+                    }
+                    let key = (*commit_txid, *aux_index);
+                    let (c, revealed) = self.commit(r, &key).ok_or(bad.clone())?;
+                    let (commitment, order) = (c.commitment, c.order);
+                    let twice = out.iter().any(|x| matches!(x, Change::Reveal(k2, _) if *k2 == key));
+                    let d = t.reveals.get(k).ok_or(bad.clone())?;
+                    k += 1;
+                    let seed = self.chain.puzzle_seed(r).expect("an open round has its seed blocks");
+                    if revealed || twice || d.commitment(&self.chain.chain_id, r, &seed) != commitment {
+                        return Err(bad);
+                    }
+                    let n = rules.n;
+                    let (inst, base) = self.instance.get_or_insert_with(|| {
+                        let i = Instance::generate(&seed, n);
+                        let b = i.baseline();
+                        (i, b)
+                    });
+                    let score = inst.score(&d.solution)?;
+                    if score >= *base {
+                        return Err(bad); // The tour must beat the baseline.
+                    }
+                    out.push(Change::Reveal(key, Entry { score, order, payout: d.payout_root }));
+                    cost += REVEAL_VCOST;
+                }
+                Aux::Other { .. } => {}
+            }
+        }
+        if k != t.reveals.len() {
+            return Err(bad);
+        }
+        Ok((out, cost))
+    }
+
+    fn add_outputs(&mut self, tx: &Tx, coinbase: bool) {
+        let id = tx.txid();
+        for (i, o) in tx.outputs.iter().enumerate() {
+            self.created.insert((id, i as u32), Coin { prev: Prevout { output: *o, height: self.height }, coinbase });
+        }
+    }
+
+    /// Leaves the view unchanged on failure.
+    fn add(&mut self, t: &SignedTx) -> Result<(), BlockError> {
+        let weight = self.weight + t.weight();
+        if weight > MAX_WEIGHT && !self.unbounded {
+            return Err(BlockError::TooBig);
+        }
+        let find = |i: &Input| {
+            let o = (i.prev_txid, i.prev_index);
+            let c = self.created.get(&o).or_else(|| self.chain.utxo.get(&o)).filter(|_| !self.spent.contains(&o))?;
+            self.chain.mature(c, self.height).then_some(c.prev)
+        };
+        let prev: Vec<Prevout> = t.tx.inputs.iter().map(find).collect::<Option<_>>().ok_or(BlockError::MissingCoin)?;
+        let (changes, pcost) = self.puzzle(t)?;
+        let vcost = self.vcost + pcost + t.tx.verify_cost(
+            &self.chain.chain_id, &prev, &t.witnesses, self.height, self.chain.sunset(self.height), self.check_sigs,
+        )?;
+        if vcost > MAX_VCOST && !self.unbounded {
+            return Err(BlockError::TooBig);
+        }
+        for c in changes {
+            match c {
+                Change::Commit(key, c) => {
+                    self.round.commits.insert(key, c);
+                }
+                Change::Reveal(key, e) => {
+                    self.round.revealed.insert(key);
+                    self.round.entries.push(e);
+                }
+            }
+        }
+        self.pos += 1;
+        (self.weight, self.vcost) = (weight, vcost);
+        self.fees += t.tx.fee; // Fees cannot exceed total inputs, which are bounded by the issued supply.
+        self.spent.extend(t.tx.inputs.iter().map(|i| (i.prev_txid, i.prev_index)));
+        self.add_outputs(&t.tx, false);
+        Ok(())
+    }
+}
+
+/// Returns the total subsidy at height `h` (7.6).
+pub fn subsidy(h: u32) -> u64 {
+    (50 * COIN).checked_shr(h / HALVING).unwrap_or(0).max(COIN / 2)
+}
+
+/// Returns the 2% of the subsidy that funds the puzzle pool.
+pub fn puzzle_subsidy(h: u32) -> u64 {
+    subsidy(h) / 50
+}
+
+/// Returns the miner's 98% share of the subsidy.
+pub fn miner_subsidy(h: u32) -> u64 {
+    subsidy(h) - puzzle_subsidy(h)
+}
+
+fn coinbase(height: u32, value: u64, policy_root: H48) -> SignedTx {
+    let input = Input { prev_txid: [0; 48], prev_index: u32::MAX, sequence: height };
+    let outputs = vec![Output { value, policy_version: POLICY_V0, policy_root }];
+    SignedTx::new(Tx { inputs: vec![input], outputs, aux: vec![], lock_height: 0, fee: 0 }, vec![])
+}
+
+impl Chain {
+    pub fn new(params: Params) -> Chain {
+        let z = [0; 48];
+        let header = Header {
+            version: 1, height: 0, prev_id: z, time: params.genesis_time, target: params.limit.0, nonce: 0,
+            tx_root: z, witness_root: z, hist_root: z, aux_root: z,
+        };
+        let mut c = Chain {
+            params, chain_id: params.chain_id(), blocks: vec![], ids: vec![], index: HashMap::new(), works: vec![],
+            utxo: HashMap::new(), mmr: Mmr::default(), undo: vec![], rewind: None, rounds: HashMap::new(),
+        };
+        c.push(Block { header, txs: vec![] }, Undo::default());
+        c
+    }
+
+    fn push(&mut self, b: Block, undo: Undo) {
+        let id = b.header.id();
+        let work = Target(b.header.target).work();
+        self.mmr.push(id, work);
+        self.works.push(self.works.last().copied().unwrap_or(0).saturating_add(work));
+        self.index.insert(id, b.header.height);
+        self.ids.push(id);
+        self.blocks.push(b);
+        self.undo.push(undo);
+    }
+
+    /// Disconnects the tip and restores the UTXO set. Returns `None` at genesis.
+    pub fn disconnect(&mut self) -> Option<Block> {
+        if self.blocks.len() == 1 {
+            return None;
+        }
+        let (b, id, u) = (self.blocks.pop()?, self.ids.pop()?, self.undo.pop()?);
+        self.index.remove(&id);
+        self.works.pop();
+        for o in &u.created {
+            self.utxo.remove(o);
+        }
+        self.utxo.extend(u.spent);
+        self.mmr = u.mmr;
+        if let Some((r, st)) = u.settled {
+            self.rounds.insert(r, st);
+        }
+        if let Some(p) = u.puzzle {
+            let st = self.rounds.get_mut(&p.round).expect("the round holds this block's records");
+            for key in &p.added {
+                st.commits.remove(key);
+            }
+            for key in &p.revealed {
+                st.commits.get_mut(key).expect("revealed commits exist").revealed = false;
+            }
+            st.entries.truncate(st.entries.len() - p.entries);
+            if st.commits.is_empty() {
+                self.rounds.remove(&p.round);
+            }
+        }
+        let n = self.blocks.len();
+        self.rewind = Some(self.rewind.map_or(n, |r| r.min(n)));
+        Some(b)
+    }
+
+    /// Returns the lowest block count since the last call for file truncation, or `None` if no rewind occurred.
+    pub fn take_rewind(&mut self) -> Option<usize> {
+        self.rewind.take()
+    }
+
+    /// Returns the block's height on the main chain.
+    pub fn height_of(&self, id: &H48) -> Option<u32> {
+        self.index.get(id).copied()
+    }
+
+    pub fn id_at(&self, height: u32) -> Option<H48> {
+        self.ids.get(height as usize).copied()
+    }
+
+    /// Returns cumulative work through `height`.
+    pub fn work_at(&self, height: u32) -> u128 {
+        self.works[height as usize]
+    }
+
+    /// Lists the latest 10 blocks for sync, then doubles the step size until genesis.
+    pub fn locator(&self) -> Vec<H48> {
+        let (mut h, mut step, mut out) = (self.tip().height as i64, 1, vec![]);
+        while h > 0 {
+            out.push(self.ids[h as usize]);
+            if out.len() >= 10 {
+                step *= 2;
+            }
+            h -= step;
+        }
+        out.push(self.ids[0]);
+        out
+    }
+
+    pub fn blocks(&self) -> &[Block] {
+        &self.blocks
+    }
+
+    pub fn tip(&self) -> &Header {
+        &self.blocks.last().expect("genesis exists").header
+    }
+
+    pub fn tip_id(&self) -> H48 {
+        *self.ids.last().expect("genesis exists")
+    }
+
+    pub fn work(&self) -> u128 {
+        self.mmr.work()
+    }
+
+    pub fn utxo(&self) -> &HashMap<Outpoint, Coin> {
+        &self.utxo
+    }
+
+    /// Checks whether this coin can be spent at `height`.
+    pub fn mature(&self, c: &Coin, height: u32) -> bool {
+        !c.coinbase || height - c.prev.height >= self.params.maturity
+    }
+
+    pub fn sunset(&self, height: u32) -> &'static [u16] {
+        if self.params.lattice_sunset.is_some_and(|s| height >= s) { LATTICE } else { &[] }
+    }
+
+    pub fn next_target(&self) -> Target {
+        let (t, l) = (self.tip(), self.params.limit);
+        asert(l, l, t.time as i64 - self.params.genesis_time as i64, t.height as i64)
+    }
+
+    fn median_time(&self) -> u64 {
+        let mut t: Vec<u64> = self.blocks.iter().rev().take(11).map(|b| b.header.time).collect();
+        t.sort_unstable();
+        t[t.len() / 2]
+    }
+
+    fn view(&self) -> View<'_> {
+        let height = self.tip().height + 1;
+        View {
+            chain: self, height, created: HashMap::new(), spent: HashSet::new(), weight: 0, vcost: 0, fees: 0, pos: 1,
+            round: RoundDelta::default(), instance: None, unbounded: false, check_sigs: true,
+        }
+    }
+
+    /// Validates and connects a block without changing state on failure.
+    /// Pass `None` for `pow` only when replaying locally verified blocks.
+    pub fn connect(&mut self, b: Block, now: u64, pow: Option<&mut Pow>) -> Result<(), BlockError> {
+        let hd = &b.header;
+        let rules = [
+            (hd.version == 1, "version"),
+            (hd.height == self.tip().height + 1, "height"),
+            (hd.prev_id == self.tip_id(), "prev_id"),
+            (hd.time > self.median_time(), "time"),
+            (hd.target == self.next_target().0, "target"),
+            (hd.hist_root == self.mmr.root(), "hist_root"),
+            (hd.aux_root == [0; 48], "aux_root"),
+        ];
+        if let Some((_, name)) = rules.iter().find(|r| !r.0) {
+            return Err(BlockError::Header(name));
+        }
+        if hd.time > now.saturating_add(MAX_FUTURE) {
+            return Err(BlockError::Future);
+        }
+        if let Some(pow) = pow {
+            let hash = pow.hash(&self.pow_key(hd.height), &hd.encode()).map_err(|e| BlockError::RandomX(e.to_string()))?;
+            if !Target(hd.target).met_by(&hash) {
+                return Err(BlockError::Pow);
+            }
+        }
+        // Check the commitments first: every later failure is then a property of the block id.
+        if b.roots() != (hd.tx_root, hd.witness_root) {
+            return Err(BlockError::Body);
+        }
+        let (cb, txs) = b.txs.split_first().ok_or(BlockError::Coinbase)?;
+        let mut v = self.view();
+        v.weight = cb.weight();
+        if v.weight > MAX_WEIGHT {
+            return Err(BlockError::TooBig);
+        }
+        txs.iter().try_for_each(|t| v.add(t))?;
+        // The coinbase must contain exactly the miner output followed by puzzle payouts in rank order.
+        let settle = self.settlement(hd.height);
+        let prizes = settle.as_ref().map_or(&[][..], |s| &s.1[..]);
+        let outs = &cb.tx.outputs;
+        let (mine, tail) = outs.split_at(outs.len().saturating_sub(prizes.len()));
+        let paid = mine.iter().try_fold(0u64, |a, o| a.checked_add(o.value));
+        let shape = coinbase(hd.height, 0, [0; 48]).tx;
+        if mine.is_empty()
+            || tail != prizes
+            || paid != Some(miner_subsidy(hd.height) + v.fees)
+            || (&cb.tx.inputs, &cb.tx.aux, cb.tx.lock_height, cb.tx.fee) != (&shape.inputs, &shape.aux, 0, 0)
+            || !cb.witnesses.is_empty()
+            || !cb.reveals.is_empty()
+        {
+            return Err(BlockError::Coinbase);
+        }
+        v.add_outputs(&cb.tx, true);
+        let View { created, spent, round, .. } = v;
+        let mut undo = Undo { mmr: self.mmr.clone(), ..Undo::default() };
+        if let Some((r, _)) = settle {
+            undo.settled = self.rounds.remove(&r).map(|st| (r, st));
+        }
+        if !round.commits.is_empty() || !round.revealed.is_empty() {
+            let r = self.params.puzzle.round(hd.height);
+            let st = self.rounds.entry(r).or_default();
+            let added: Vec<_> = round.commits.keys().copied().collect();
+            st.commits.extend(round.commits);
+            for key in &round.revealed {
+                st.commits.get_mut(key).expect("validated").revealed = true;
+            }
+            let entries = round.entries.len();
+            st.entries.extend(round.entries);
+            undo.puzzle = Some(RoundUndo { round: r, added, revealed: round.revealed.into_iter().collect(), entries });
+        }
+        for o in &spent {
+            // Outputs created and spent in the same block never enter the UTXO set.
+            if let Some(c) = self.utxo.remove(o) {
+                undo.spent.push((*o, c));
+            }
+        }
+        for (o, c) in created {
+            if !spent.contains(&o) {
+                undo.created.push(o);
+                self.utxo.insert(o, c);
+            }
+        }
+        self.push(b, undo);
+        Ok(())
+    }
+
+    pub fn chain_id(&self) -> H48 {
+        self.chain_id
+    }
+
+    /// Hashes the complete consensus state: tip, MMR, UTXO set, and active puzzle rounds.
+    /// Two nodes on the same tip must agree; a rolled-back chain must match a replay.
+    pub fn state_digest(&self) -> H48 {
+        let mut o = vec![];
+        o.extend(self.tip_id());
+        o.extend(self.mmr.root());
+        let mut utxo: Vec<_> = self.utxo.iter().collect();
+        utxo.sort_unstable_by_key(|(k, _)| **k);
+        for ((txid, i), c) in utxo {
+            let out = &c.prev.output;
+            o.extend(txid);
+            o.extend(i.to_le_bytes());
+            o.extend(out.value.to_le_bytes());
+            o.push(out.policy_version);
+            o.extend(out.policy_root);
+            o.extend(c.prev.height.to_le_bytes());
+            o.push(c.coinbase as u8);
+        }
+        let mut rounds: Vec<_> = self.rounds.iter().collect();
+        rounds.sort_unstable_by_key(|(r, _)| **r);
+        for (r, st) in rounds {
+            o.extend(r.to_le_bytes());
+            let mut commits: Vec<_> = st.commits.iter().collect();
+            commits.sort_unstable_by_key(|(k, _)| **k);
+            for ((txid, a), c) in commits {
+                o.extend(txid);
+                o.push(*a);
+                o.extend(c.commitment);
+                o.extend(c.order.0.to_le_bytes());
+                o.extend(c.order.1.to_le_bytes());
+                o.push(c.order.2);
+                o.push(c.revealed as u8);
+            }
+            for e in &st.entries {
+                o.extend(e.score.to_le_bytes());
+                o.extend(e.order.0.to_le_bytes());
+                o.extend(e.order.1.to_le_bytes());
+                o.push(e.order.2);
+                o.extend(e.payout);
+            }
+        }
+        h("RIME/state", &[&o])
+    }
+
+    /// Returns the seed for round `r`, or `None` until all its seed blocks exist.
+    pub fn puzzle_seed(&self, r: u32) -> Option<H48> {
+        let ids: Vec<H48> = self.params.puzzle.seed_heights(r)?.map(|h| self.id_at(h)).collect::<Option<_>>()?;
+        Some(rime_core::puzzle::seed(&self.chain_id, r, &ids))
+    }
+
+    pub fn round_state(&self, r: u32) -> Option<&RoundState> {
+        self.rounds.get(&r)
+    }
+
+    /// Returns the puzzle share of the subsidies at heights `[rK, rK + K)`. There is no rollover.
+    pub fn pool(&self, r: u32) -> u64 {
+        let k = self.params.puzzle.k;
+        if r == 0 { 0 } else { (r * k..(r + 1) * k).map(puzzle_subsidy).sum() }
+    }
+
+    /// Returns the round and payouts due at height `h`, or `None` outside settlement blocks.
+    pub fn settlement(&self, h: u32) -> Option<(u32, Vec<Output>)> {
+        let r = self.params.puzzle.settles(h)?;
+        let ranking = self.rounds.get(&r).map(RoundState::ranking).unwrap_or_default();
+        let top = &ranking[..ranking.len().min(5)];
+        let outs = top.iter().zip(prizes(self.pool(r), top.len())).filter(|(_, v)| *v > 0)
+            .map(|(e, value)| Output { value, policy_version: POLICY_V0, policy_root: e.payout }).collect();
+        Some((r, outs))
+    }
+
+    /// Returns the PoW key for `height` on this chain.
+    pub fn pow_key(&self, height: u32) -> H48 {
+        pow_key(&self.chain_id, &self.ids[key_height(height) as usize])
+    }
+
+    /// Builds an unsolved block template, skipping candidates that are currently invalid.
+    pub fn template(&self, payout: H48, pending: &[SignedTx], now: u64) -> Block {
+        let mut v = self.view();
+        let height = v.height;
+        let prizes = self.settlement(height).map(|s| s.1).unwrap_or_default();
+        let mut cb = coinbase(height, 0, payout);
+        cb.tx.outputs.extend(&prizes);
+        v.weight = cb.weight();
+        let mut txs: Vec<SignedTx> = pending.iter().filter(|t| v.add(t).is_ok()).cloned().collect();
+        cb.tx.outputs[0].value = miner_subsidy(height) + v.fees;
+        txs.insert(0, cb);
+        let header = Header {
+            version: 1, height, prev_id: self.tip_id(), time: now.max(self.median_time() + 1), target: self.next_target().0,
+            nonce: 0, tx_root: [0; 48], witness_root: [0; 48], hist_root: self.mmr.root(), aux_root: [0; 48],
+        };
+        let mut b = Block { header, txs };
+        (b.header.tx_root, b.header.witness_root) = b.roots();
+        b
+    }
+
+    /// Checks whether a transaction can follow `pending`, whose signatures were already verified.
+    /// The mempool may hold more than one block; the template takes what fits.
+    pub fn accepts(&self, pending: &[SignedTx], t: &SignedTx) -> Result<(), BlockError> {
+        if t.weight() > MAX_WEIGHT {
+            return Err(BlockError::TooBig);
+        }
+        let mut v = View { unbounded: true, check_sigs: false, ..self.view() };
+        pending.iter().for_each(|p| drop(v.add(p)));
+        v.check_sigs = true;
+        v.add(t)
+    }
+
+    /// Mines and connects a block on a single thread.
+    pub fn mine(&mut self, payout: H48, pending: &[SignedTx], now: u64, pow: &mut Pow) -> Result<&Block, BlockError> {
+        let mut b = self.template(payout, pending, now);
+        let key = self.pow_key(b.header.height);
+        loop {
+            let hash = pow.hash(&key, &b.header.encode()).map_err(|e| BlockError::RandomX(e.to_string()))?;
+            if Target(b.header.target).met_by(&hash) {
+                break;
+            }
+            b.header.nonce += 1;
+        }
+        self.connect(b, now, None)?; // PoW was just verified locally.
+        Ok(self.blocks.last().expect("just connected"))
+    }
+}

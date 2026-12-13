@@ -1,0 +1,15 @@
+[package]
+name = "rime-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+fips204 = "=0.5.0"
+fips205 = "=0.5.0"
+randomx-rs = "=1.6.0"
+sha3 = "0.10.9"
+
+[profile.release]
+lto = true
+codegen-units = 1

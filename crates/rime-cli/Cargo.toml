@@ -1,0 +1,17 @@
+[package]
+name = "rime-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rime"
+path = "src/main.rs"
+
+[dependencies]
+randomx-rs = "=1.6.0"
+rime-chain = { path = "../rime-chain" }
+rime-core = { path = "../rime-core" }
+rand_core = { version = "0.6", features = ["std"] }
