@@ -33,8 +33,13 @@ jobs:
           cache-dependency-path: site/package-lock.json
       - run: npm ci
       - run: npm run build
-      # Serve the app for deep links such as /play.
-      - run: cp dist/index.html dist/404.html
+      # Give each route its own page so deep links such as /play return 200; anything else gets 404.html.
+      - run: |
+          cp dist/index.html dist/404.html
+          for r in $(grep -o "path: '/[a-z-]\+'" src/routes.tsx | cut -d/ -f2 | tr -d "'"); do
+            mkdir -p "dist/$r" && cp dist/index.html "dist/$r/index.html"
+          done
+          ls dist
       - uses: actions/upload-pages-artifact@v4
         with:
           path: site/dist
