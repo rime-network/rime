@@ -238,7 +238,7 @@ impl Policy {
         let mut path = vec![];
         while row.len() > 1 {
             path.push(row[i ^ 1]);
-            row = row.chunks_exact(2).map(|p| h("RIME/node", &[&p[0], &p[1]])).collect();
+            row = row.as_chunks::<2>().0.iter().map(|[l, r]| h("RIME/node", &[l, r])).collect();
             i /= 2;
         }
         (row[0], path)

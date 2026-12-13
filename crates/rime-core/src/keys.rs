@@ -24,8 +24,8 @@ impl Key {
     /// Derives a key deterministically from the master seed. Returns `None` for inactive algorithms.
     pub fn derive(seed: &[u8; 32], path: Path, alg: u16) -> Option<Key> {
         let mut p = [0; 16];
-        for (c, v) in p.chunks_exact_mut(4).zip([path.purpose, path.account, path.index, path.role]) {
-            c.copy_from_slice(&v.to_le_bytes());
+        for (c, v) in p.as_chunks_mut::<4>().0.iter_mut().zip([path.purpose, path.account, path.index, path.role]) {
+            *c = v.to_le_bytes();
         }
         let kdf = |out: &mut [u8]| shake256(&[b"RIME/kdf", seed, &p, &alg.to_le_bytes()], out);
         macro_rules! ml {

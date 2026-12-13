@@ -142,8 +142,14 @@ pub struct Permit(Arc<AtomicUsize>);
 
 impl Permit {
     pub fn take(pool: &Arc<AtomicUsize>, max: usize) -> Option<Permit> {
-        pool.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < max).then_some(n + 1)).ok()?;
-        Some(Permit(pool.clone()))
+        let mut n = pool.load(Ordering::SeqCst);
+        while n < max {
+            match pool.compare_exchange_weak(n, n + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Some(Permit(pool.clone())),
+                Err(now) => n = now,
+            }
+        }
+        None
     }
 }
 

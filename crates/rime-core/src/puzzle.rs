@@ -80,7 +80,7 @@ impl Instance {
         if n < 3 || solution.len() != 2 * n {
             return Err(Error::Puzzle);
         }
-        let perm: Vec<u16> = solution.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let perm: Vec<u16> = solution.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect();
         let mut seen = vec![false; n];
         for &p in &perm {
             let s = seen.get_mut(p as usize).ok_or(Error::Puzzle)?;

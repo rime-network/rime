@@ -125,7 +125,7 @@ fn merkle(mut row: Vec<H48>) -> H48 {
     let n = row.len() as u32;
     row.resize(row.len().next_power_of_two(), h("RIME/empty", &[]));
     while row.len() > 1 {
-        row = row.chunks_exact(2).map(|p| h("RIME/merkle", &[&p[0], &p[1]])).collect();
+        row = row.as_chunks::<2>().0.iter().map(|[l, r]| h("RIME/merkle", &[l, r])).collect();
     }
     h("RIME/merkle/root", &[&n.to_le_bytes(), &row[0]])
 }
