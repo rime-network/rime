@@ -1,5 +1,5 @@
 # Builds `rime` for each platform when a tag such as v0.1.0-t0 is pushed,
-# and attaches the archives and their SHA-256 sums to a draft release.
+# and publishes them with their SHA-256 sums as a prerelease.
 name: Release
 on:
   push:
@@ -16,7 +16,7 @@ jobs:
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
           - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-13, target: x86_64-apple-darwin }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     steps:
@@ -53,6 +53,18 @@ jobs:
         with:
           merge-multiple: true
       - run: sha256sum rime-* > SHA256SUMS
+      - run: |
+          cat > NOTES.md <<'EOF'
+          Prebuilt `rime` for the T0 public testnet. Unaudited; test coins have no value and the network may be reset at any time.
+
+          1. Download the archive for your platform and check it against `SHA256SUMS`.
+          2. `rime new miner.wallet`
+          3. `rime node --peer seed.rime.network:9333 --mine miner.wallet`
+          4. Claim test coins at https://faucet.rime.network and see https://rime.network/mine for more.
+
+          macOS may block the unsigned binary; allow it with `xattr -d com.apple.quarantine rime`.
+          EOF
+          sed -i 's/^          //' NOTES.md
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" rime-* SHA256SUMS --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" --notes "Testnet build. Coins have no value; the network may be reset at any time."
+        run: gh release create "$GITHUB_REF_NAME" rime-* SHA256SUMS --repo "$GITHUB_REPOSITORY" --prerelease --title "$GITHUB_REF_NAME" --notes-file NOTES.md
