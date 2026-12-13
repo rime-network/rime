@@ -10,31 +10,31 @@ export const equipment = [
 ]
 
 export const setup = {
-  title: 'Run two devnet nodes locally',
-  intro: 'Build rime from the repository root with Rust 1.89 or later. This example uses Homebrew to install CMake, which RandomX needs to compile.',
-  build: 'brew install cmake\ncargo build --release',
+  title: 'Join the T0 testnet',
+  intro: 'Build rime with Rust 1.89 or later. RandomX needs CMake to compile; this example installs it with Homebrew.',
+  build: 'brew install cmake\ngit clone https://github.com/shimotsuki-ren/rime.git\ncd rime\ncargo build --release',
   path: 'The commands below assume rime is on your PATH. You can also replace rime with ./target/release/rime in each command.',
-  warning: 'The node uses plaintext TCP and wallet files are unencrypted. Use only for testing.',
+  warning: 'T0 uses plaintext TCP, wallet files are unencrypted, and the network may be reset at any time. Test coins have no value. Use a fresh wallet.',
   terminals: [
     {
       title: 'Terminal 1 · Create a wallet and mine',
-      text: 'The first node uses the n1 directory. Leave this terminal running.',
-      commands: 'rime new a.wallet\nRIME_DIR=n1 rime node --listen 127.0.0.1:9333 --mine a.wallet --threads 2',
+      text: 'The node connects to the seed node and keeps its data in ./testnet-t0. Leave this terminal running.',
+      commands: 'rime new a.wallet\nrime node --peer seed.rime.network:9333 --mine a.wallet --threads 2',
     },
     {
-      title: 'Terminal 2 · Connect to the first node',
-      text: 'Give the second node its own RIME_DIR. To test across two computers, replace the loopback addresses with the corresponding local network IP addresses.',
-      commands: 'RIME_DIR=n2 rime node --listen 127.0.0.1:9334 --peer 127.0.0.1:9333',
+      title: 'Terminal 2 · Check node status',
+      text: 'While the node runs, status, balance and send use it automatically.',
+      commands: 'rime status\nrime balance a.wallet',
     },
     {
-      title: 'Terminal 3 · Check node status',
-      text: 'While the node runs, status, balance and send automatically use local RPC.',
-      commands: 'RIME_DIR=n2 rime status',
+      title: 'Optional · Get test coins',
+      text: 'Mining rewards mature after 100 blocks. To start sooner, paste the first address printed here into the faucet at faucet.rime.network.',
+      commands: 'rime address a.wallet',
     },
     {
-      title: 'Optional · Test a transfer',
-      text: 'Replace <recipient-address>, including the brackets, with a test address before running this command. Coinbase outputs become spendable after 10 blocks on devnet.',
-      commands: 'RIME_DIR=n2 rime send a.wallet <recipient-address> 1',
+      title: 'Optional · Send a transfer',
+      text: 'Replace <recipient-address>, including the brackets, with a trime1 address.',
+      commands: 'rime send a.wallet <recipient-address> 1',
     },
   ],
 }
