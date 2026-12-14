@@ -44,7 +44,7 @@ export const machine = {
 export const status = {
   label: '04 / Status',
   title: 'Still experimental.',
-  text: 'The T0 public testnet is running: mine from a laptop, claim test coins at faucet.rime.network, and enter puzzle rounds. T0 can be reset at any time and uses plaintext transport. T1 starts from a new genesis.',
+  text: 'The T0 public testnet is running: mine from a laptop, claim test coins at faucet.rime.network, and enter puzzle rounds. T0 can be reset at any time. T1 starts from a new genesis.',
   note: warning,
   link: 'View the roadmap',
   to: '/roadmap',

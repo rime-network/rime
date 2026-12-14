@@ -12,7 +12,8 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr};
 
 const MAGIC: [u8; 4] = *b"RIMd";
-pub const PROTOCOL: u32 = 1;
+/// Version 2 encrypts connections (see `secure`).
+pub const PROTOCOL: u32 = 2;
 pub const MAX_MSG: usize = 8 << 20;
 /// Limits on block count and bytes per `Blocks` response.
 pub const BATCH_BLOCKS: usize = 64;

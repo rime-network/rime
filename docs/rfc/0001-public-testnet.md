@@ -13,7 +13,7 @@ This document records the decisions for the first public networks: what ships in
 | Goal | Get real users competing as soon as possible and collect participation and network data | Validate the protocol and long-term operation, freeze parameters |
 | Timing | Target of 3–4 weeks | Depends on T0 data |
 | Resets | At any time | With advance notice |
-| Transport | Plaintext | Encrypted |
+| Transport | Encrypted since v0.2 (unauthenticated) | Encrypted |
 | Wallet | Separate test wallet, importing real seeds prohibited | Encrypted wallet |
 | Storage | In-memory chain, streaming reads, resource alerts, safe shutdown when limits are exceeded | Transactional on-disk state (S1/S2) |
 | Distribution | Prebuilt archives, local dashboard (status and mining start/stop), faucet | Full installers and dashboard |
@@ -101,7 +101,7 @@ Neither network has economic value. There is no promise of an airdrop or convers
 | T0-08 | Automatic reveals recover after restarts, brief outages, and shallow reorgs |
 | T0-09 | ARM64 and x86-64 agree on the same consensus fixtures |
 | T0-10 | New users can run a node, obtain test coins, and enter a round without compiling |
-| T0-11 | Website, CLI, and dashboard disclose plaintext transport, test wallets, lack of value, and reset risk |
+| T0-11 | Website, CLI, and dashboard disclose unauthenticated transport, test wallets, lack of value, and reset risk |
 | T0-12 | The local dashboard has no public listener and no unauthenticated mining controls |
 
 The 3–4 weeks are a target. If the criteria are unmet, the offline Playground and release candidates ship first.

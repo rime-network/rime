@@ -2,7 +2,7 @@
 //! Network, RPC, and mining threads send events over channels.
 use crate::net::{self, BATCH_BLOCKS, BATCH_BYTES, Mining, Msg, PROTOCOL, Status};
 use crate::fast::{Datasets, Vm};
-use crate::mempool;
+use crate::{mempool, secure};
 use crate::store::{Store, now, reveal_round};
 use crate::wallet::{Exposure, RootInfo, lookup};
 use rime_chain::chain::Chain;
@@ -37,6 +37,8 @@ const RPC_CONNS: usize = 8;
 /// Peers that send nothing for this long are disconnected; they can reconnect.
 const IDLE: Duration = Duration::from_secs(600);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Time allowed for the encrypted handshake.
+const HANDSHAKE: Duration = Duration::from_secs(10);
 const MAX_SCAN: usize = 64;
 /// A peer that advertises more work but delivers no new blocks for this long is dropped.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(60);
@@ -165,29 +167,38 @@ impl Drop for Permit {
     }
 }
 
-fn spawn_peer(events: &SyncSender<Event>, ids: &AtomicU64, stream: TcpStream, dialed: Option<SocketAddr>, permit: Option<Permit>) {
-    let Ok(addr) = stream.peer_addr() else { return };
-    let (Ok(mut w), id) = (stream.try_clone(), ids.fetch_add(1, Ordering::Relaxed)) else { return };
-    let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(IDLE));
-    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-    let (tx, rx) = sync_channel::<Msg>(QUEUE);
-    thread::spawn(move || {
-        for m in rx {
-            if net::write(&mut w, &m).is_err() {
-                break;
-            }
-        }
-        let _ = w.shutdown(Shutdown::Both); // Wake the reader so it can exit too.
-    });
-    if events.send(Event::Connected { id, addr, dialed, tx }).is_err() {
-        return;
-    }
-    let events = events.clone();
+/// Encrypts a new connection, then relays its messages until either side closes it.
+fn spawn_peer(events: &SyncSender<Event>, ids: &AtomicU64, mut stream: TcpStream, dialed: Option<SocketAddr>, permit: Option<Permit>) {
+    let (events, id) = (events.clone(), ids.fetch_add(1, Ordering::Relaxed));
     thread::spawn(move || {
         let _permit = permit;
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_read_timeout(Some(HANDSHAKE));
+        let _ = stream.set_write_timeout(Some(HANDSHAKE));
+        let session = stream.peer_addr().and_then(|a| Ok((a, secure::handshake(&mut stream, &crate::NET.chain_id(), dialed.is_some())?)));
+        let w = stream.try_clone();
+        let (Ok((addr, (mut sealer, mut opener))), Ok(mut w)) = (session, w) else {
+            if let Some(a) = dialed {
+                let _ = events.send(Event::DialFailed(a));
+            }
+            return;
+        };
+        let _ = stream.set_read_timeout(Some(IDLE));
+        let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+        let (tx, rx) = sync_channel::<Msg>(QUEUE);
+        thread::spawn(move || {
+            for m in rx {
+                if sealer.write(&mut w, &m).is_err() {
+                    break;
+                }
+            }
+            let _ = w.shutdown(Shutdown::Both); // Wake the reader so it can exit too.
+        });
+        if events.send(Event::Connected { id, addr, dialed, tx }).is_err() {
+            return;
+        }
         let mut r = BufReader::new(stream);
-        while let Ok(msg) = net::read(&mut r) {
+        while let Ok(msg) = opener.read(&mut r) {
             if events.send(Event::Message { id, msg }).is_err() {
                 return;
             }

@@ -63,6 +63,7 @@ jobs:
           4. Claim test coins at https://faucet.rime.network and see https://rime.network/mine for more.
 
           macOS may block the unsigned binary; allow it with `xattr -d com.apple.quarantine rime`.
+          Run the latest release: the seed node does not accept older protocol versions.
           EOF
           sed -i 's/^          //' NOTES.md
       - env:

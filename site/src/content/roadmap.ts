@@ -1,7 +1,7 @@
 export const overview = {
   label: 'Rust / v0.4',
   title: 'Roadmap and status',
-  intro: 'Progress follows the milestones and exit criteria in section 13 of the whitepaper. T0 is a resettable public testnet with plaintext transport and no economic value. After the remaining work in RFC 0001, T1 starts with a new genesis and no carried balances.',
+  intro: 'Progress follows the milestones and exit criteria in section 13 of the whitepaper. T0 is a resettable public testnet with no economic value. After the remaining work in RFC 0001, T1 starts with a new genesis and no carried balances.',
 }
 
 interface Milestone {
@@ -30,7 +30,7 @@ export const milestones: Milestone[] = [
   },
   {
     id: 'M4', title: 'Networking, sync, snapshots and pruning', status: 'Partial',
-    detail: 'Multi-node sync and fork switching work over plaintext TCP. Encrypted handshakes, compact blocks, snapshot sync and pruning remain unimplemented.',
+    detail: 'Multi-node sync and fork switching work over connections encrypted with a hybrid X25519 + ML-KEM-768 handshake. Compact blocks, snapshot sync and pruning remain unimplemented.',
   },
   {
     id: 'M5', title: 'Puzzle track, light client and browser wallet', status: 'Partial',

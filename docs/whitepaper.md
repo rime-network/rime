@@ -2,7 +2,7 @@
 
 **Technical whitepaper · Draft v0.4 · 2026-12-09**
 
-> **Status.** Design draft. The unaudited Rust implementation runs on devnet and includes both mining tracks. T0 is a resettable public testnet with plaintext transport and no economic value. T1 starts from a new genesis without carried balances after the remaining work in RFC 0001. Snapshots and light clients remain future work. Desktop timings were measured on one M4 laptop (see 5.5 and 8.2, code in `bench/`). Timings marked “benchmark pending” are unmeasured order-of-magnitude estimates only. Nothing in this document constitutes investment advice.
+> **Status.** Design draft. The unaudited Rust implementation runs on devnet and includes both mining tracks. T0 is a resettable public testnet with no economic value. T1 starts from a new genesis without carried balances after the remaining work in RFC 0001. Snapshots and light clients remain future work. Desktop timings were measured on one M4 laptop (see 5.5 and 8.2, code in `bench/`). Timings marked “benchmark pending” are unmeasured order-of-magnitude estimates only. Nothing in this document constitutes investment advice.
 
 ---
 
@@ -61,7 +61,7 @@ The trade-off is worth stating up front. Post-quantum signatures are large. A 1-
 | Light client | MMR commitment in header + FlyClient sampling proof, compact filter | Proof on the order of 10^2 KB (TBD) |
 | Node sync (T1+ design) | UTXO snapshot commitment every 5,040 blocks (about 7 days), pruned by default | About 24 GB of disk for a pruned node at full load |
 | Small miners | Proposed share chain overlay, `SameAs` witness deduplication | About 28 kWU to consolidate 100 Standard lattice payouts |
-| P2P | Plaintext TCP in T0, Noise + hybrid KEM (X25519 + ML-KEM-768) planned | Handshake about 1.2 KB + 1.1 KB |
+| P2P | Anonymous handshake with hybrid KEM (X25519 + ML-KEM-768), ChaCha20-Poly1305 records | Handshake about 1.2 KB + 1.1 KB |
 | Upgrades | alg_id registry (Active / Deprecated / Sunset), soft-fork path for unknown alg_id and policy_version | — |
 
 **Who can do what**
@@ -964,12 +964,12 @@ Starting with zero coins and no fee sponsor, mining is the only path within the 
 
 ## 10. Network layer
 
-**Transport encryption (planned for T1).** The Noise framework combines an anonymous handshake (NN pattern) with a hybrid KEM.
+**Transport encryption (implemented since T0 v0.2).** An anonymous handshake in the style of Noise NN combines X25519 with ML-KEM-768.
 
 ```
-→ e_x25519(32) ‖ ek_mlkem768(1184)                    // 1,216 B
+→ "RIME-P2P" ‖ e_x25519(32) ‖ ek_mlkem768(1184)         // 1,224 B
 ← e_x25519(32) ‖ ct_mlkem768(1088)                    // 1,120 B
-Key = Noise chaining KDF mixing in DH(e, e) and then the ML-KEM shared secret
+Key per direction = SHA3-384(direction tag, chain_id, both messages, DH(e, e), ML-KEM shared secret)[..32]
 ```
 
 - Confidentiality holds if either component remains secure. The event requires no change to the hybrid design at this layer.
@@ -987,7 +987,7 @@ Key = Noise chaining KDF mixing in DH(e, e) and then the ML-KEM shared secret
 
 **Current devnet status (v0.4).** The implementation (`crates/rime-cli/src/net.rs`, `node.rs`) covers only part of the design above.
 
-- Transport uses **plaintext TCP** with frames of the form `"RIMd" ‖ len(4) ‖ type(1) ‖ body`, capped at 8 MiB each. The hybrid Noise handshake is unimplemented. Blocks and transactions carry their own signatures and work, so plaintext transport has no effect on whether they can be tampered with. It affects only privacy and the difficulty of resisting eclipse attacks.
+- After the handshake, each message frame `"RIMd" ‖ len(4) ‖ type(1) ‖ body`, capped at 8 MiB, travels as one record `len(4) ‖ ChaCha20-Poly1305 ciphertext` with a per-direction counter nonce. Blocks and transactions carry their own signatures and work, so encryption protects privacy rather than integrity; without peer authentication it does not stop eclipse attacks.
 - Messages include `Hello` (protocol version, chain ID, height, cumulative work, callback port, self-connection prevention nonce), `GetBlocks` (locator with the latest 10 blocks followed by exponentially doubling gaps going back), `Blocks` (at most 64 blocks or 4 MiB per batch), `Block` (full-block announcement, no compact blocks yet), `Tx` and `GetAddr` / `Addr`.
 - For fork choice, side-branch blocks initially undergo only chain-state-independent checks and PoW verification to confirm claimed work. Nodes switch only when cumulative work strictly exceeds the main chain’s, fully validating every block on the new branch. Any invalid block triggers restoration of the original chain and marks that segment invalid. Equal work favors the first chain received.
 - On a switch, transactions from disconnected blocks return to the pending queue. Those still valid are rebroadcast.
@@ -1094,7 +1094,7 @@ rime-node        daemon, RPC (simulate / explain / analyze)
 | M1 | codec, crypto, policy and static analyzer | Property tests for encoding round trips and analysis result ≥ actual witness size, plus fuzzing |
 | M2 | **Benchmarks** for signing / verification by algorithm (desktop, phone, WASM), RandomX light verification and cache initialization, TSP solver performance at candidate n values | Replace all “benchmark pending” estimates with measurements and recalibrate `vcost`. **Desktop M4 work partially complete**. x86, phones and WASM untested |
 | M3 | consensus, pow, chain and single-machine devnet | Produce blocks, spend via both Standard branches and Vault and demonstrate sunset. **Achieved** (`rime demo` with standard RandomX parameters) |
-| M4 | net, sync, snapshots and pruning | Multi-node testnet with working snapshot sync. **Multi-node sync and fork switching achieved** (plaintext TCP). Encrypted handshake, compact blocks, snapshots and pruning remain unimplemented |
+| M4 | net, sync, snapshots and pruning | Multi-node testnet with working snapshot sync. **Multi-node sync, fork switching and the encrypted hybrid handshake achieved**. Compact blocks, snapshots and pruning remain unimplemented |
 | M5 | Puzzle track, light client and browser wallet | F0, automatic reveals and settlement work on devnet. Light client and browser wallet pending |
 | M6 | sharechain and reference miner | Light and fast mining and dashboard controls work. Share chain pending |
 | M7 | External audit (cryptographic wrappers, consensus, P2P) | Consider mainnet only once all audit findings are resolved |

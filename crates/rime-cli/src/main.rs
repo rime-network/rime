@@ -8,6 +8,7 @@ mod net;
 mod node;
 mod puzzle;
 mod resources;
+mod secure;
 mod solver;
 mod store;
 mod wallet;
