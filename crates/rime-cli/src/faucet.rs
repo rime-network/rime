@@ -50,9 +50,10 @@ impl Faucet {
         r
     }
 
+    /// The client's rate-limit key: its IPv4 address, or its IPv6 /64, since one host can use a whole /64.
     fn client(&self, r: &Request) -> IpAddr {
         let forwarded = r.headers.get("x-forwarded-for").and_then(|v| v.rsplit(',').next()?.trim().parse().ok());
-        if self.behind_proxy { forwarded.unwrap_or(r.peer) } else { r.peer }
+        rate_key(if self.behind_proxy { forwarded.unwrap_or(r.peer) } else { r.peer })
     }
 
     fn claim(&self, r: &Request) -> Response {
@@ -75,7 +76,7 @@ impl Faucet {
                 limits.addresses.insert(root, now);
                 limits.ips.insert(ip, now);
                 let id: String = txid.iter().map(|b| format!("{b:02x}")).collect();
-                println!("paid {} to {}", coins(self.amount), r.fields["address"].trim());
+                println!("paid {}", coins(self.amount)); // Addresses stay out of logs.
                 Response::json(200, format!("{{\"txid\":\"{id}\",\"amount\":{}}}", self.amount))
             }
             Err(e) => {
@@ -125,6 +126,16 @@ pub fn run(args: &[&str]) -> Res {
     })
 }
 
+fn rate_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6((u128::from(v6) & !0u128 << 64).into()),
+        },
+        v4 => v4,
+    }
+}
+
 const PAGE: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rime {net} faucet</title>
@@ -145,3 +156,17 @@ f.onsubmit=async e=>{e.preventDefault();const b=f.querySelector('button');b.disa
 try{const r=await fetch('/claim',{method:'POST',body:new URLSearchParams(new FormData(f))});const j=await r.json()
 out.textContent=j.error?j.error:'Sent. Transaction '+j.txid}catch{out.textContent='Request failed'}b.disabled=false}
 </script></main></body></html>"#;
+
+#[cfg(test)]
+mod tests {
+    use super::rate_key;
+
+    #[test]
+    fn ipv6_hosts_share_their_64() {
+        let key = |s: &str| rate_key(s.parse().unwrap()).to_string();
+        assert_eq!(key("2001:db8:1:2:aaaa::1"), key("2001:db8:1:2:ffff::9"));
+        assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+        assert_eq!(key("::ffff:192.0.2.7"), "192.0.2.7");
+        assert_eq!(key("192.0.2.7"), "192.0.2.7");
+    }
+}

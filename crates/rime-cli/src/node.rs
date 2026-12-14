@@ -2,6 +2,7 @@
 //! Network, RPC, and mining threads send events over channels.
 use crate::net::{self, BATCH_BLOCKS, BATCH_BYTES, Mining, Msg, PROTOCOL, Status};
 use crate::fast::{Datasets, Vm};
+use crate::mempool;
 use crate::store::{Store, now, reveal_round};
 use crate::wallet::{Exposure, RootInfo, lookup};
 use rime_chain::chain::Chain;
@@ -26,7 +27,8 @@ use std::time::{Duration, Instant};
 const OUTBOUND: usize = 8;
 const INBOUND: usize = 32;
 const MAX_ADDRS: usize = 1000;
-const MAX_PENDING: usize = 1000;
+/// Most scheduled puzzle reveals held for later release.
+const MAX_SCHEDULED: usize = 1000;
 const QUEUE: usize = 256;
 /// Bound on the node's event queue. Reader threads block when it is full, which slows peers down.
 const EVENTS: usize = 1024;
@@ -83,6 +85,8 @@ pub struct Config {
     pub threads: usize,
     /// Mine with a shared 2 GiB dataset instead of per-thread light caches.
     pub fast: bool,
+    /// Stop cleanly when resident memory exceeds this many bytes.
+    pub max_memory: Option<u64>,
 }
 
 /// Mining work remains valid until `epoch` changes.
@@ -135,6 +139,8 @@ struct Node {
     epoch: Arc<AtomicU64>,
     events: SyncSender<Event>,
     ids: Arc<AtomicU64>,
+    max_memory: Option<u64>,
+    memory_warned: bool,
 }
 
 /// A slot in a bounded pool of connections, released when dropped.
@@ -255,7 +261,7 @@ impl Node {
                 let syncing = self.peers.values().any(|p| p.ready && p.work > c.work() && p.progress.elapsed() < SYNC_TIMEOUT);
                 let payout = self.payouts.as_mut().filter(|_| !syncing && !self.paused).and_then(|p| p.next(c, &self.store.pending));
                 let job = payout.map(|to| {
-                    let block = c.template(to, &self.store.pending, now());
+                    let block = c.template(to, &mempool::ordered(&self.store.pending), now());
                     let key = c.pow_key(block.header.height);
                     Job { epoch: self.epoch.load(Ordering::SeqCst), block, key }
                 });
@@ -273,6 +279,7 @@ impl Node {
                 } // Otherwise another thread or peer won the race for this height.
             }
             Event::Tick => {
+                self.check_memory();
                 self.drop_stalled();
                 self.dial();
             }
@@ -402,6 +409,21 @@ impl Node {
 
     /// Writes state to disk. Memory and disk must not diverge, so a write failure stops the node;
     /// the next start reloads the last state written completely.
+    /// Warns at 80% of `--max-memory` and stops cleanly at the limit, after saving.
+    fn check_memory(&mut self) {
+        let (Some(limit), Some(used)) = (self.max_memory, crate::resources::resident()) else { return };
+        let mib = |b: u64| b >> 20;
+        if used >= limit {
+            self.persist();
+            eprintln!("memory use {} MiB reached --max-memory {} MiB; stopped after saving", mib(used), mib(limit));
+            std::process::exit(2);
+        }
+        if used >= limit / 5 * 4 && !self.memory_warned {
+            self.memory_warned = true;
+            eprintln!("warning: memory use {} MiB is above 80% of --max-memory {} MiB", mib(used), mib(limit));
+        }
+    }
+
     fn persist(&mut self) {
         if let Err(e) = self.store.save() {
             eprintln!("failed to write to disk, stopping: {e}");
@@ -483,7 +505,7 @@ impl Node {
         if next >= (r + 1) * rules.k {
             return Err("the reveal window for this round has closed".into());
         }
-        if self.store.scheduled.len() >= MAX_PENDING {
+        if self.store.scheduled.len() >= MAX_SCHEDULED {
             return Err("too many scheduled reveals".into());
         }
         if !self.store.scheduled.contains(&t) {
@@ -499,13 +521,12 @@ impl Node {
         if self.store.pending.iter().any(|p| p.tx.txid() == id) {
             return Ok(());
         }
-        if self.store.pending.len() >= MAX_PENDING {
-            return Err("mempool full, try again later".into());
-        }
         let c = &self.store.tree.chain;
         relay::check(&t, c.sunset(c.tip().height + 1)).map_err(|e| format!("non-standard transaction: {e:?}"))?;
         c.accepts(&self.store.pending, &t).map_err(|e| format!("invalid transaction: {e:?}"))?;
-        self.store.pending.push(t.clone());
+        for id in mempool::admit(&mut self.store.pending, &t)? {
+            println!("evicted transaction {}... for a higher fee rate", short(&id));
+        }
         self.persist();
         self.epoch.fetch_add(1, Ordering::SeqCst);
         println!("received transaction {}..., pending: {}", short(&id), self.store.pending.len());
@@ -716,7 +737,7 @@ pub fn run(cfg: Config) -> Res {
     let mut node = Node {
         store, pow: Pow::default(), peers: HashMap::new(), addrs: HashSet::new(), seeds: cfg.peers,
         dialing: HashSet::new(), selfs: HashSet::new(), nonce: OsRng.next_u64(), port,
-        epoch, events, ids, payouts: cfg.mine, paused: false, hashes,
+        epoch, events, ids, payouts: cfg.mine, paused: false, hashes, max_memory: cfg.max_memory, memory_warned: false,
     };
     node.release();
     for ev in rx {

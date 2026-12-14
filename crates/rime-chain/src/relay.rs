@@ -7,10 +7,14 @@ use rime_core::witness::Witness;
 
 /// Largest transaction relayed, so a single transaction cannot fill a block.
 pub const MAX_STANDARD_WEIGHT: usize = MAX_WEIGHT / 5;
+/// Minimum fee rate relayed, in grains per weight unit. A full block of spam costs 0.2 RIME.
+pub const FEE_RATE: u64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NonStandard {
     Weight,
+    /// The fee is below [`FEE_RATE`] per weight unit.
+    Fee,
     /// An output uses a policy version reserved for future soft forks.
     PolicyVersion,
     /// An aux record has a type reserved for future soft forks.
@@ -23,6 +27,9 @@ pub enum NonStandard {
 pub fn check(t: &SignedTx, sunset: &[u16]) -> Result<(), NonStandard> {
     if t.weight() > MAX_STANDARD_WEIGHT {
         return Err(NonStandard::Weight);
+    }
+    if t.tx.fee < t.weight() as u64 * FEE_RATE {
+        return Err(NonStandard::Fee);
     }
     if t.tx.outputs.iter().any(|o| o.policy_version != POLICY_V0) {
         return Err(NonStandard::PolicyVersion);
@@ -52,8 +59,15 @@ mod tests {
             outputs: vec![Output { value: 1, policy_version: POLICY_V0, policy_root: [2; 48] }],
             aux: vec![], lock_height: 0, fee: 0,
         };
-        let check = |tx: &Tx| check(&SignedTx::new(tx.clone(), vec![]), &[]);
+        let check = |tx: &Tx| {
+            let mut t = SignedTx::new(tx.clone(), vec![]);
+            t.tx.fee = t.weight() as u64 * FEE_RATE;
+            check(&t, &[])
+        };
         assert_eq!(check(&base), Ok(()));
+        let mut cheap = SignedTx::new(base.clone(), vec![]);
+        cheap.tx.fee = cheap.weight() as u64 * FEE_RATE - 1;
+        assert_eq!(super::check(&cheap, &[]), Err(NonStandard::Fee));
         let mut t = base.clone();
         t.outputs[0].policy_version = 1;
         assert_eq!(check(&t), Err(NonStandard::PolicyVersion));

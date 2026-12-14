@@ -280,7 +280,7 @@ fn commit(wallet: &str, solution: &str, vault: bool, auto: bool) -> Res {
     let out = |value| Output { value, policy_version: POLICY_V0, policy_root: payout };
     let mut tx = Tx { inputs: vec![input], outputs: vec![out(0)], aux, lock_height: rules.start(r, Phase::Reveal), fee: 0 };
     let weight = 4 * tx.encode().len() + fee_acct.policy.analyze(&[]).leaves[0].max_witness + data.encode().len();
-    tx.fee = weight as u64; // 1 grain per WU
+    tx.fee = weight as u64 * rime_chain::relay::FEE_RATE;
     tx.outputs[0].value = REVEAL_BUDGET - tx.fee;
     let prev = [Prevout { output: c.tx.outputs[0], height: 0 }]; // Height is not signed.
     exposure.record(vault, &[fee_index])?;

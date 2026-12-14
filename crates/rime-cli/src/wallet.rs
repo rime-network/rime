@@ -2,6 +2,7 @@
 use crate::{Res, authorize};
 use rime_chain::block::SignedTx;
 use rime_chain::chain::{Chain, Outpoint};
+use rime_chain::relay;
 use rime_core::hash::H48;
 use rime_core::keys::Account;
 use rime_core::tx::{Aux, Input, Output, POLICY_V0, Prevout, Tx};
@@ -231,7 +232,7 @@ impl Wallet {
             witness += s.account.policy.analyze(&[]).leaves[leaf].max_witness + 3 * (coins.len() - 1);
             picked.extend(coins.iter().map(|(o, p)| (&s.account, *o, *p)));
             sum += coins.iter().map(|c| c.1.output.value).sum::<u64>();
-            fee = (4 * (19 + 56 * picked.len() + 2 * 57) + extra + witness) as u64; // 1 grain per WU
+            fee = (4 * (19 + 56 * picked.len() + 2 * 57) + extra + witness) as u64 * relay::FEE_RATE;
             if amount.checked_add(fee).is_some_and(|n| sum >= n) {
                 break;
             }
@@ -265,6 +266,28 @@ impl Wallet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rime_chain::chain::DEVNET;
+    use rime_chain::pow::Pow;
+
+    #[test]
+    fn payments_meet_relay_policy() {
+        let (seed, mut pow, mut ex) = ([7; 32], Pow::default(), Exposure::memory());
+        let mut c = Chain::new(DEVNET);
+        let cid = c.chain_id();
+        let mut now = DEVNET.genesis_time;
+        // Blocks 1 and 2 pay a vault and a standard address of the same seed, and mature together.
+        for i in 0..DEVNET.maturity + 2 {
+            now += 120;
+            let to = Wallet::local(&seed, i % 2 == 0, &ex, &c, &[]).receive().policy.root();
+            c.mine(to, &[], now, &mut pow).unwrap();
+        }
+        for (vault, how) in [(true, "vault"), (false, "daily"), (false, "backup")] {
+            let to = Wallet::local(&[8; 32], true, &ex, &c, &[]).receive().policy.root();
+            let t = Wallet::local(&seed, vault, &ex, &c, &[]).pay(&mut ex, &cid, to, rime_chain::chain::COIN, how).unwrap();
+            assert_eq!(relay::check(&t, &[]), Ok(()), "{how}");
+            c.accepts(&[], &t).unwrap();
+        }
+    }
 
     #[test]
     fn exposure_survives_restart() {

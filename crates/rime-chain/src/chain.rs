@@ -623,7 +623,15 @@ impl Chain {
         let mut cb = coinbase(height, 0, payout);
         cb.tx.outputs.extend(&prizes);
         v.weight = cb.weight();
-        let mut txs: Vec<SignedTx> = pending.iter().filter(|t| v.add(t).is_ok()).cloned().collect();
+        // Retry skipped transactions until nothing more fits, so a child listed before its parent is kept.
+        let (mut txs, mut rest): (Vec<SignedTx>, Vec<&SignedTx>) = (vec![], pending.iter().collect());
+        loop {
+            let before = rest.len();
+            rest.retain(|t| v.add(t).map(|_| txs.push((*t).clone())).is_err());
+            if rest.len() == before {
+                break;
+            }
+        }
         cb.tx.outputs[0].value = miner_subsidy(height) + v.fees;
         txs.insert(0, cb);
         let header = Header {

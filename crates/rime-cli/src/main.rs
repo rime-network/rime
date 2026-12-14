@@ -2,9 +2,11 @@ mod dashboard;
 mod fast;
 mod faucet;
 mod http;
+mod mempool;
 mod net;
 mod node;
 mod puzzle;
+mod resources;
 mod solver;
 mod store;
 mod wallet;
@@ -44,7 +46,7 @@ wallet:
   rime verify <address> <message> <signature-file> [--lattice-broken]
 
 node (joins the T0 testnet; data directory ./testnet-t0, override with RIME_DIR):
-  rime node [--listen host:port] [--peer host:port]... [--mine <wallet>] [--threads N] [--fast]
+  rime node [--listen host:port] [--peer host:port]... [--mine <wallet>] [--threads N] [--fast] [--max-memory MiB]
                                               run a node (default: 0.0.0.0:9333)
   rime mine <wallet> [blocks]                  mine blocks offline
   rime balance <wallet>                        show wallet balances
@@ -245,7 +247,7 @@ fn coins(v: u64) -> String {
 }
 
 fn node_cmd(args: &[&str]) -> Res {
-    let mut cfg = node::Config { listen: "0.0.0.0:9333".parse()?, peers: vec![], mine: None, threads: 1, fast: false };
+    let mut cfg = node::Config { listen: "0.0.0.0:9333".parse()?, peers: vec![], mine: None, threads: 1, fast: false, max_memory: None };
     let addr = |s: &str| -> Res<SocketAddr> {
         use std::net::ToSocketAddrs;
         Ok(s.to_socket_addrs().map_err(|e| format!("invalid address {s}: {e}"))?.next().ok_or("invalid address")?)
@@ -261,6 +263,7 @@ fn node_cmd(args: &[&str]) -> Res {
             "--listen" => cfg.listen = addr(v)?,
             "--peer" => cfg.peers.push(addr(v)?),
             "--mine" => cfg.mine = Some(node::Payouts::derive(v, &load(v)?, true)?),
+            "--max-memory" => cfg.max_memory = Some(v.parse::<u64>().ok().filter(|&m| m >= 512).ok_or("--max-memory takes MiB, at least 512")? << 20),
             "--threads" => cfg.threads = v.parse().ok().filter(|n| (1..=64).contains(n)).ok_or("thread count must be between 1 and 64")?,
             _ => return Err(USAGE.into()),
         }

@@ -4,7 +4,7 @@ members = ["crates/rime-core", "crates/rime-chain", "crates/rime-cli"]
 exclude = ["bench"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 # File locking (std::fs::File::try_lock) needs 1.89.
 rust-version = "1.89"
