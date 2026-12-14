@@ -79,6 +79,7 @@ Open the dashboard’s printed link to check status or pause and resume mining. 
 
 ## More
 
+- [rime.network](https://rime.network) and [@rime_network](https://x.com/rime_network) on X
 - [FAQ](docs/faq.md) and [known issues](docs/known-issues.md)
 - [Security policy](SECURITY.md) and [code of conduct](CODE_OF_CONDUCT.md)
 - [Whitepaper](docs/whitepaper.md), [RFC 0001](docs/rfc/0001-public-testnet.md) (public testnet), [RFC 0002](docs/rfc/0002-t1-consensus.md) (consensus before T1)

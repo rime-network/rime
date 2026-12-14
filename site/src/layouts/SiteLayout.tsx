@@ -39,6 +39,7 @@ export default function SiteLayout({ route: { Page, path, title } }: { route: Si
         <span className="motto">Grain by grain.</span>
         <nav aria-label="Project links">
           <a href="https://github.com/shimotsuki-ren/rime">GitHub</a>
+          <a href="https://x.com/rime_network">X</a>
           <a href="https://github.com/shimotsuki-ren/rime/blob/main/docs/faq.md">FAQ</a>
           <a href="https://github.com/shimotsuki-ren/rime/blob/main/docs/known-issues.md">Known issues</a>
         </nav>
