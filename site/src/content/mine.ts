@@ -14,7 +14,7 @@ export const setup = {
   intro: 'On Linux or macOS, the first line installs a prebuilt release and verifies its checksum. On Windows, download the zip from GitHub Releases. To build from source instead, use Rust 1.89 or later with CMake.',
   build: 'curl -sSf https://rime.network/install.sh | sh\n\n# or build from source\ngit clone https://github.com/shimotsuki-ren/rime.git && cd rime\ncargo build --release',
   path: 'The commands below assume rime is on your PATH. You can also replace rime with ./target/release/rime in each command.',
-  warning: 'T0 uses plaintext TCP, wallet files are unencrypted, and the network may be reset at any time. Test coins have no value. Use a fresh wallet.',
+  warning: 'T0 uses plaintext TCP and the network may be reset at any time. Write down the recovery phrase that rime new prints. Test coins have no value. Use a fresh wallet.',
   terminals: [
     {
       title: 'Terminal 1 · Create a wallet and mine',

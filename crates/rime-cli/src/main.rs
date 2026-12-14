@@ -2,6 +2,7 @@ mod dashboard;
 mod fast;
 mod faucet;
 mod http;
+mod keyfile;
 mod mempool;
 mod net;
 mod node;
@@ -40,7 +41,10 @@ const USAGE: &str = "usage:
   rime demo                                    try recovery after an ML-DSA break (about a minute)
 
 wallet:
-  rime new <wallet>                            create a wallet
+  rime new <wallet>                            create a wallet and show its 24-word recovery phrase
+  rime restore <wallet>                        recreate a wallet from its recovery phrase
+  rime phrase <wallet>                         show the recovery phrase
+  rime passphrase <wallet>                     set, change, or remove the wallet passphrase
   rime address <wallet> [index] [--standard]   show a vault address (default) or a standard one
   rime sign <wallet> <index> <daily|backup|vault> <message> <signature-file>
   rime verify <address> <message> <signature-file> [--lattice-broken]
@@ -61,7 +65,9 @@ node (joins the T0 testnet; data directory ./testnet-t0, override with RIME_DIR)
                                               serve a testnet faucet paid from <wallet>
 balance, send, status, and puzzle use local RPC when the node is running.
 
-warning: experimental software\nwallet seeds are unencrypted and test coins have no value. The testnet may be reset at any time.";
+encrypted wallets ask for their passphrase, or read RIME_PASSPHRASE (and RIME_NEW_PASSPHRASE when changing it).
+
+warning: experimental software; test coins have no value. The testnet may be reset at any time.";
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -82,6 +88,9 @@ fn main() -> ExitCode {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let r = match a[..] {
         ["new", file] => new(file),
+        ["restore", file] => restore(file),
+        ["phrase", file] => master(file).map(|m| println!("{}", keyfile::phrase(&m))),
+        ["passphrase", file] => passphrase(file),
         ["address", file] => show(file, "0", true),
         ["address", file, "--standard"] => show(file, "0", false),
         ["address", file, i] => show(file, i, true),
@@ -115,14 +124,40 @@ fn main() -> ExitCode {
 fn new(file: &str) -> Res {
     let mut seed = [0; 32];
     OsRng.try_fill_bytes(&mut seed)?;
-    let mut o = fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    let hex: String = seed.iter().map(|b| format!("{b:02x}")).collect();
-    writeln!(o.open(file).map_err(|e| format!("failed to create {file}: {e}"))?, "{hex}")?;
-    let a = Account::derive(&network_seed(&seed), 0, true);
-    println!("created {file}\nwarning: unencrypted seed, keep a secure backup\ndefault address: {}", addr(&a));
+    create(file, &seed)?;
+    println!("recovery phrase, the only backup of this wallet; write it down and keep it offline:\n{}", keyfile::phrase(&seed));
+    Ok(())
+}
+
+fn restore(file: &str) -> Res {
+    let words = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        rpassword::prompt_password("recovery phrase: ")?
+    } else {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        line
+    };
+    create(file, &keyfile::from_phrase(&words)?)
+}
+
+/// Writes a new wallet file, encrypted if the user chooses a passphrase.
+fn create(file: &str, seed: &keyfile::Seed) -> Res {
+    if fs::exists(file)? {
+        return Err(format!("{file} already exists").into());
+    }
+    let pass = keyfile::new_passphrase()?;
+    keyfile::write(file, &keyfile::encode(seed, pass.as_deref())?, false)?;
+    let state = if pass.is_some() { "encrypted" } else { "unencrypted; add a passphrase with rime passphrase" };
+    let a = Account::derive(&network_seed(seed), 0, true);
+    println!("created {file} ({state})\ndefault address: {}", addr(&a));
+    Ok(())
+}
+
+fn passphrase(file: &str) -> Res {
+    let seed = master(file)?;
+    let pass = keyfile::new_passphrase()?;
+    keyfile::write(file, &keyfile::encode(&seed, pass.as_deref())?, true)?;
+    println!("{file} is now {}", if pass.is_some() { "encrypted" } else { "unencrypted" });
     Ok(())
 }
 
@@ -131,18 +166,15 @@ fn network_seed(master: &[u8; 32]) -> [u8; 32] {
     h("RIME/wallet-seed", &[&NET.chain_id(), master])[..32].try_into().expect("48 > 32")
 }
 
+/// Reads a wallet file's master seed, asking for the passphrase if it is encrypted.
+fn master(file: &str) -> Res<keyfile::Seed> {
+    let text = fs::read_to_string(file).map_err(|e| format!("failed to read {file}: {e}"))?;
+    keyfile::decode(&text, || keyfile::passphrase(file)).map_err(|e| format!("{file}: {e}").into())
+}
+
 /// Reads a wallet file and returns the key seed for this network.
 fn load(file: &str) -> Res<[u8; 32]> {
-    let s = fs::read_to_string(file).map_err(|e| format!("failed to read {file}: {e}"))?;
-    let s = s.trim();
-    if s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("invalid wallet file: {file}").into());
-    }
-    let mut seed = [0; 32];
-    for (i, b) in seed.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)?;
-    }
-    Ok(network_seed(&seed))
+    Ok(network_seed(&master(file)?))
 }
 
 fn addr(a: &Account) -> String {

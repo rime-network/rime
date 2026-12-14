@@ -1,6 +1,6 @@
 //! `blocks.dat` stores main chain blocks prefixed by a 4-byte length; memory keeps only their offsets. `pending.dat` holds pending transactions,
 //! and `scheduled.dat` holds pre-signed puzzle reveals waiting for their reveal window.
-//! `rpc.addr` records the running node's local RPC address.
+//! `rpc.addr` records the running node's local RPC address, and `rpc.cookie` the secret its clients send first.
 use crate::Res;
 use rime_chain::block::{Block, SignedTx};
 use rime_chain::chain::{BlockLog, Chain};

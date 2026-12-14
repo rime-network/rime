@@ -19,3 +19,6 @@ randomx-rs = "=1.6.0"
 rime-chain = { path = "../rime-chain" }
 rime-core = { path = "../rime-core" }
 rand_core = { version = "0.6", features = ["std"] }
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+rpassword = "7"

@@ -2,7 +2,7 @@
 
 Rime is an experimental quantum-resistant proof-of-work chain with a UTXO ledger. RandomX secures the chain. A separate puzzle contest awards up to 2% of the subsidy and has no role in fork choice.
 
-**Unaudited. Test coins have no value.** This build joins the T0 public testnet (addresses start with `trime1`). Transport is plaintext and wallet seeds are unencrypted. Use fresh test wallets only. The T0 public testnet can reset at any time. T1 starts with a new genesis and no carried balances after the remaining work in [RFC 0001](docs/rfc/0001-public-testnet.md).
+**Unaudited. Test coins have no value.** This build joins the T0 public testnet (addresses start with `trime1`). Transport is plaintext. `rime new` prints a 24-word recovery phrase and can encrypt the wallet file with a passphrase. Use fresh test wallets only. The T0 public testnet can reset at any time. T1 starts with a new genesis and no carried balances after the remaining work in [RFC 0001](docs/rfc/0001-public-testnet.md).
 
 ## Install
 

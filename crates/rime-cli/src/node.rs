@@ -16,7 +16,7 @@ use rime_chain::tree::Accepted;
 use rime_core::hash::{H48, h};
 use rand_core::{OsRng, RngCore};
 use std::collections::{HashMap, HashSet};
-use std::io::BufReader;
+use std::io::{BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError, channel, sync_channel};
@@ -623,9 +623,12 @@ pub fn fetch(roots: &[H48], mut call: impl FnMut(Msg) -> Res<Msg>) -> Res<Vec<Ro
     Err("node state kept changing during the wallet scan; try again".into())
 }
 
-/// Sends an RPC request to the local node.
+/// Sends an RPC request to the local node, authenticated by the cookie in its data directory.
 pub fn call(addr: SocketAddr, m: &Msg) -> Res<Msg> {
+    let path = crate::store::dir().join("rpc.cookie");
+    let cookie = std::fs::read(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| format!("failed to connect to local node: {e}"))?;
+    s.write_all(&cookie)?;
     net::write(&mut s, m)?;
     Ok(net::read(&mut s)?)
 }
@@ -679,6 +682,11 @@ pub fn run(cfg: Config) -> Res {
     let port = listener.local_addr()?.port();
     let rpc = TcpListener::bind("127.0.0.1:0")?;
     let rpc_addr = rpc.local_addr()?;
+    // Local RPC clients prove they can read the data directory, so other users on the machine cannot connect.
+    let mut secret = [0; 32];
+    OsRng.fill_bytes(&mut secret);
+    let cookie: Vec<u8> = secret.iter().flat_map(|b| format!("{b:02x}").into_bytes()).collect();
+    crate::keyfile::write(&store.dir().join("rpc.cookie").to_string_lossy(), &String::from_utf8_lossy(&cookie), true)?;
     std::fs::write(store.dir().join("rpc.addr"), rpc_addr.to_string())?;
     let (events, rx): (SyncSender<Event>, Receiver<Event>) = sync_channel(EVENTS);
     let ids = Arc::new(AtomicU64::new(0));
@@ -697,10 +705,16 @@ pub fn run(cfg: Config) -> Res {
         let pool = Arc::new(AtomicUsize::new(0));
         for s in rpc.incoming().flatten() {
             let Some(permit) = Permit::take(&pool, RPC_CONNS) else { continue };
-            let ev = ev.clone();
+            let (ev, cookie) = (ev.clone(), cookie.clone());
             thread::spawn(move || {
                 let _permit = permit;
                 let mut s = s;
+                let mut given = vec![0; cookie.len() + 1]; // The cookie file ends with a newline.
+                let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                if s.read_exact(&mut given).is_err() || given.iter().zip(&cookie).fold(0, |d, (a, b)| d | (a ^ b)) != 0 {
+                    return;
+                }
+                let _ = s.set_read_timeout(None);
                 while let Ok(msg) = net::read(&mut s) {
                     let Ok(r) = ask(&ev, msg) else { return };
                     if net::write(&mut s, &r).is_err() {
