@@ -19,6 +19,8 @@ pub const USAGE: &str = "usage: rime faucet <wallet> [--listen host:port] [--amo
 
 const PER_ADDRESS: Duration = Duration::from_secs(24 * 3600);
 const PER_IP: Duration = Duration::from_secs(3600);
+/// How long public API responses are reused, so page views do not each query the node.
+const API_TTL: Duration = Duration::from_secs(5);
 
 struct Faucet {
     wallet: String,
@@ -27,6 +29,7 @@ struct Faucet {
     behind_proxy: bool,
     /// Serializes payments so each one sees the previous one's change.
     state: Mutex<Limits>,
+    api: Mutex<HashMap<&'static str, (Instant, Response)>>,
 }
 
 #[derive(Default)]
@@ -36,6 +39,17 @@ struct Limits {
 }
 
 impl Faucet {
+    /// Serves a public read-only endpoint, refreshing it at most once per [`API_TTL`].
+    fn cached(&self, key: &'static str, fresh: impl FnOnce() -> Response) -> Response {
+        let mut api = self.api.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, r)) = api.get(key).filter(|(at, _)| at.elapsed() < API_TTL) {
+            return r.clone();
+        }
+        let r = fresh();
+        api.insert(key, (Instant::now(), r.clone()));
+        r
+    }
+
     fn client(&self, r: &Request) -> IpAddr {
         let forwarded = r.headers.get("x-forwarded-for").and_then(|v| v.rsplit(',').next()?.trim().parse().ok());
         if self.behind_proxy { forwarded.unwrap_or(r.peer) } else { r.peer }
@@ -97,11 +111,16 @@ pub fn run(args: &[&str]) -> Res {
         }
     }
     running_node().ok_or("start a node first: rime node --mine <wallet>")?;
-    let f = Faucet { wallet: wallet.into(), seed: load(wallet)?, amount, behind_proxy, state: Mutex::default() };
+    let f = Faucet { wallet: wallet.into(), seed: load(wallet)?, amount, behind_proxy, state: Mutex::default(), api: Mutex::default() };
     println!("faucet on http://{listen}, paying {} per claim", coins(amount));
     http::serve(listen, move |r| match (r.method.as_str(), r.path.as_str()) {
         ("GET", "/") => Response::html(&PAGE.replace("{amount}", &coins(f.amount)).replace("{net}", NET.name).replace("{hrp}", NET.hrp)),
         ("POST", "/claim") => f.claim(r),
+        ("GET", "/api/status") => f.cached("status", crate::dashboard::status),
+        ("GET", "/api/leaderboard") => f.cached("leaderboard", || match crate::puzzle::leaderboard_json(None) {
+            Ok(j) => Response::json(200, j),
+            Err(_) => Response::error(503, "node did not respond"),
+        }),
         _ => Response::error(404, "not found"),
     })
 }

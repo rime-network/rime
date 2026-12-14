@@ -11,8 +11,8 @@ export const equipment = [
 
 export const setup = {
   title: 'Join the T0 testnet',
-  intro: 'Build rime with Rust 1.89 or later. RandomX needs CMake to compile; this example installs it with Homebrew.',
-  build: 'brew install cmake\ngit clone https://github.com/shimotsuki-ren/rime.git\ncd rime\ncargo build --release',
+  intro: 'On Linux or macOS, the first line installs a prebuilt release and verifies its checksum. On Windows, download the zip from GitHub Releases. To build from source instead, use Rust 1.89 or later with CMake.',
+  build: 'curl -sSf https://rime.network/install.sh | sh\n\n# or build from source\ngit clone https://github.com/shimotsuki-ren/rime.git && cd rime\ncargo build --release',
   path: 'The commands below assume rime is on your PATH. You can also replace rime with ./target/release/rime in each command.',
   warning: 'T0 uses plaintext TCP, wallet files are unencrypted, and the network may be reset at any time. Test coins have no value. Use a fresh wallet.',
   terminals: [

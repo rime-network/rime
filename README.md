@@ -4,6 +4,16 @@ Rime is an experimental quantum-resistant proof-of-work chain with a UTXO ledger
 
 **Unaudited. Test coins have no value.** This build joins the T0 public testnet (addresses start with `trime1`). Transport is plaintext and wallet seeds are unencrypted. Use fresh test wallets only. The T0 public testnet can reset at any time. T1 starts with a new genesis and no carried balances after the remaining work in [RFC 0001](docs/rfc/0001-public-testnet.md).
 
+## Install
+
+On Linux or macOS, install the latest prebuilt release (checksums are verified):
+
+```sh
+curl -sSf https://rime.network/install.sh | sh
+```
+
+On Windows, or to inspect the archives yourself, download from [Releases](https://github.com/shimotsuki-ren/rime/releases). To build from source instead, follow the next section.
+
 ## Build and mine
 
 Use Rust 1.89+ and CMake. From the repository root, run

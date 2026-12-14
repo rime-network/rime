@@ -348,17 +348,28 @@ fn reveal(wallet: &str, job: &str) -> Res {
     Ok(())
 }
 
-fn leaderboard(round: Option<u32>, json: bool) -> Res {
+fn place_prizes(p: &PuzzleInfo) -> Vec<u64> {
+    prizes(p.pool, p.ranking.len().min(5))
+}
+
+/// A round's ranking as JSON, shared with the faucet's public API.
+pub fn leaderboard_json(round: Option<u32>) -> Res<String> {
     let p = fetch(round)?;
-    let top = p.ranking.len().min(5);
-    let pz = prizes(p.pool, top);
-    let prize = |i: usize| pz.get(i).copied().unwrap_or(0);
+    let pz = place_prizes(&p);
+    let items: Vec<String> = p.ranking.iter().enumerate()
+        .map(|(i, (s, r))| format!("{{\"place\":{},\"score\":{s},\"payout\":\"{}\",\"prize\":{}}}", i + 1, addr(r), pz.get(i).copied().unwrap_or(0)))
+        .collect();
+    Ok(format!("{{\"round\":{},\"pool\":{},\"entries\":[{}]}}", p.round, p.pool, items.join(",")))
+}
+
+fn leaderboard(round: Option<u32>, json: bool) -> Res {
     if json {
-        let items: Vec<String> = p.ranking.iter().enumerate()
-            .map(|(i, (s, r))| format!("{{\"place\":{},\"score\":{s},\"payout\":\"{}\",\"prize\":{}}}", i + 1, addr(r), prize(i))).collect();
-        println!("{{\"round\":{},\"pool\":{},\"entries\":[{}]}}", p.round, p.pool, items.join(","));
+        println!("{}", leaderboard_json(round)?);
         return Ok(());
     }
+    let p = fetch(round)?;
+    let pz = place_prizes(&p);
+    let prize = |i: usize| pz.get(i).copied().unwrap_or(0);
     println!("round {}, pool {}, {} valid reveals", p.round, coins(p.pool), p.ranking.len());
     for (i, (s, r)) in p.ranking.iter().enumerate() {
         println!("{:>3}. {s:>12}  {}  {}", i + 1, addr(r), if i < 5 { coins(prize(i)) } else { "-".into() });

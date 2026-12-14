@@ -51,7 +51,8 @@ impl Dashboard {
     }
 }
 
-fn status() -> Response {
+/// Node and puzzle status as JSON; also served publicly by the faucet.
+pub fn status() -> Response {
     let Some(n) = running_node() else { return Response::json(200, "{\"running\":false}".into()) };
     let (Ok(Msg::Status(s)), Ok(p)) = (node::call(n, &Msg::GetStatus), crate::puzzle::status_json()) else {
         return Response::error(503, "node did not respond");

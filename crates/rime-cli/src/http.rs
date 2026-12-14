@@ -24,6 +24,7 @@ pub struct Request {
     pub peer: IpAddr,
 }
 
+#[derive(Clone)]
 pub struct Response {
     pub status: u16,
     pub content_type: &'static str,
