@@ -1,9 +1,9 @@
 # Publishes the website in site/ to GitHub Pages at rime.network.
 name: Pages
 on:
+  # Every push redeploys, so a transient deployment failure heals on the next push.
   push:
     branches: [main]
-    paths: ["site/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
