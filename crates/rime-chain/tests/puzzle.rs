@@ -27,7 +27,7 @@ fn grow(c: &mut Chain, pending: &[SignedTx]) {
 
 /// Spends the coinbase at height `h` with puzzle records.
 fn ptx(c: &Chain, h: usize, aux: Vec<Aux>, reveals: Vec<RevealData>) -> SignedTx {
-    let prev = &c.blocks()[h].txs[0].tx;
+    let prev = &c.block(h as u32).unwrap().txs[0].tx;
     let out = Output { value: prev.outputs[0].value - 1000, policy_version: POLICY_V0, policy_root: open().root() };
     let input = Input { prev_txid: prev.txid(), prev_index: 0, sequence: 0 };
     let tx = Tx { inputs: vec![input], outputs: vec![out], aux, lock_height: 0, fee: 1000 };
@@ -176,7 +176,7 @@ fn full_round() {
 fn rollback_matches_replay(mut c: Chain) {
     let mut replay = Chain::new(P);
     let mut digests = vec![replay.state_digest()];
-    for b in &c.blocks()[1..] {
+    for b in c.blocks_from(1) {
         replay.connect(b.clone(), NOW, None).unwrap();
         digests.push(replay.state_digest());
     }
@@ -190,7 +190,7 @@ fn rollback_matches_replay(mut c: Chain) {
 fn empty_rounds_mint_nothing() {
     let mut c = Chain::new(P);
     for _ in 0..42 { grow(&mut c, &[]); }
-    assert!([22, 32, 42].iter().all(|&h| c.blocks()[h].txs[0].tx.outputs.len() == 1));
+    assert!([22, 32, 42].iter().all(|&h| c.block(h).unwrap().txs[0].tx.outputs.len() == 1));
     assert_eq!(c.pool(3), 10 * COIN); // No rollover from empty rounds.
     let total: u64 = c.utxo().values().map(|x| x.prev.output.value).sum();
     assert_eq!(total, 42 * 49 * COIN);

@@ -1,16 +1,17 @@
-//! `blocks.dat` stores main chain blocks prefixed by a 4-byte length. `pending.dat` holds pending transactions,
+//! `blocks.dat` stores main chain blocks prefixed by a 4-byte length; memory keeps only their offsets. `pending.dat` holds pending transactions,
 //! and `scheduled.dat` holds pre-signed puzzle reveals waiting for their reveal window.
 //! `rpc.addr` records the running node's local RPC address.
 use crate::Res;
 use rime_chain::block::{Block, SignedTx};
-use rime_chain::chain::Chain;
+use rime_chain::chain::{BlockLog, Chain};
 use rime_chain::pow::Pow;
 use rime_chain::tree::Tree;
 use rime_core::tx::Aux;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, Write};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now() -> u64 {
@@ -30,12 +31,57 @@ pub fn running_node() -> Option<SocketAddr> {
     fs::read_to_string(dir().join("rpc.addr")).ok()?.trim().parse().ok()
 }
 
+/// Main chain blocks in `blocks.dat`. Genesis is not stored.
+struct FileLog {
+    file: Mutex<File>,
+    genesis: Option<Block>,
+    /// `ends[h]` is the file length after block `h`; `ends[0]` is 0.
+    ends: Vec<u64>,
+    /// Bytes already in the file when it was opened, which replayed blocks need not rewrite.
+    stored: u64,
+}
+
+impl BlockLog for FileLog {
+    fn push(&mut self, b: &Block) {
+        let Some(&start) = self.ends.last() else {
+            self.genesis = Some(b.clone());
+            return self.ends.push(0);
+        };
+        let raw = b.encode();
+        let end = start + 4 + raw.len() as u64;
+        if end > self.stored {
+            let mut f = self.file.lock().expect("no panics while locked");
+            f.seek(SeekFrom::Start(start))
+                .and_then(|_| f.write_all(&[&(raw.len() as u32).to_le_bytes()[..], &raw].concat()))
+                .expect("failed to write blocks.dat");
+            self.stored = end;
+        }
+        self.ends.push(end);
+    }
+
+    fn truncate(&mut self, height: u32) {
+        self.ends.truncate(height as usize);
+        let len = *self.ends.last().expect("genesis stays");
+        self.file.lock().expect("no panics while locked").set_len(len).expect("failed to truncate blocks.dat");
+        self.stored = len;
+    }
+
+    fn get(&self, height: u32) -> Option<Block> {
+        if height == 0 {
+            return self.genesis.clone();
+        }
+        let (start, end) = (*self.ends.get(height as usize - 1)?, *self.ends.get(height as usize)?);
+        let mut raw = vec![0; (end - start) as usize];
+        let mut f = self.file.lock().expect("no panics while locked");
+        f.seek(SeekFrom::Start(start)).and_then(|_| f.read_exact(&mut raw)).expect("failed to read blocks.dat");
+        Some(Block::decode(&raw[4..]).expect("stored blocks decode"))
+    }
+}
+
 pub struct Store {
     dir: PathBuf,
     /// Holds the exclusive lock on the data directory.
     file: File,
-    /// `offsets[i]` is the file length after `i` blocks, excluding genesis.
-    offsets: Vec<u64>,
     pub tree: Tree,
     pub pending: Vec<SignedTx>,
     pub scheduled: Vec<SignedTx>,
@@ -70,29 +116,43 @@ impl Store {
     pub fn open(full: bool) -> Res<Store> {
         let dir = dir();
         fs::create_dir_all(&dir)?;
-        let mut file = OpenOptions::new().read(true).append(true).create(true).open(dir.join("blocks.dat"))?;
+        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("blocks.dat"))?;
         if file.try_lock().is_err() {
             return Err(format!("another rime process is using {}", dir.display()).into());
         }
-        let mut data = vec![];
-        file.read_to_end(&mut data)?;
-        let (mut chain, mut pow, mut b, mut offsets) = (Chain::new(crate::NET), Pow::default(), &data[..], vec![0]);
-        while let Some((len, rest)) = b.split_first_chunk() {
-            let Some((raw, rest)) = rest.split_at_checked(u32::from_le_bytes(*len) as usize) else { break };
-            let h = chain.tip().height + 1;
-            let block = Block::decode(raw).map_err(|e| format!("corrupt block {h}: {e:?}"))?;
-            chain.connect(block, now(), full.then_some(&mut pow)).map_err(|e| format!("invalid block {h}: {e:?}"))?;
-            b = rest;
-            offsets.push((data.len() - b.len()) as u64);
-        }
         // Discard a partial block left by an interrupted write.
-        if !b.is_empty() {
-            file.set_len((data.len() - b.len()) as u64)?;
-            file.seek(std::io::SeekFrom::End(0))?;
+        let (total, mut valid) = (file.metadata()?.len(), 0u64);
+        let mut r = BufReader::new(file.try_clone()?);
+        let mut len = [0; 4];
+        while valid + 4 <= total {
+            r.read_exact(&mut len)?;
+            let next = valid + 4 + u32::from_le_bytes(len) as u64;
+            if next > total {
+                break;
+            }
+            r.seek_relative(next as i64 - valid as i64 - 4)?;
+            valid = next;
         }
-        chain.take_rewind();
+        if valid < total {
+            file.set_len(valid)?;
+        }
+        let log = FileLog { file: Mutex::new(file.try_clone()?), genesis: None, ends: vec![], stored: valid };
+        let (mut chain, mut pow) = (Chain::with_log(crate::NET, Box::new(log)), Pow::default());
+        let mut r = BufReader::new(file.try_clone()?);
+        r.seek(SeekFrom::Start(0))?;
+        let mut raw = vec![];
+        for h in 1.. {
+            if r.stream_position()? >= valid {
+                break;
+            }
+            r.read_exact(&mut len)?;
+            raw.resize(u32::from_le_bytes(len) as usize, 0);
+            r.read_exact(&mut raw)?;
+            let block = Block::decode(&raw).map_err(|e| format!("corrupt block {h}: {e:?}"))?;
+            chain.connect(block, now(), full.then_some(&mut pow)).map_err(|e| format!("invalid block {h}: {e:?}"))?;
+        }
         let (pending, scheduled) = (read_txs(dir.join("pending.dat"))?, read_txs(dir.join("scheduled.dat"))?);
-        let mut s = Store { dir, file, offsets, tree: Tree::new(chain), pending, scheduled };
+        let mut s = Store { dir, file, tree: Tree::new(chain), pending, scheduled };
         s.prune();
         Ok(s)
     }
@@ -112,19 +172,8 @@ impl Store {
         self.pending = keep;
     }
 
-    /// Persists the chain and pending transactions, truncating disconnected blocks first after a reorg.
+    /// Flushes blocks, which are written as they connect, and persists pending transactions.
     pub fn save(&mut self) -> Res {
-        if let Some(n) = self.tree.chain.take_rewind()
-            && n < self.offsets.len()
-        {
-            self.file.set_len(self.offsets[n - 1])?;
-            self.offsets.truncate(n);
-        }
-        for b in &self.tree.chain.blocks()[self.offsets.len()..] {
-            let raw = b.encode();
-            self.file.write_all(&[&(raw.len() as u32).to_le_bytes()[..], &raw].concat())?;
-            self.offsets.push(self.offsets.last().expect("starts with 0") + 4 + raw.len() as u64);
-        }
         self.file.sync_data()?;
         self.prune();
         write_txs(&self.dir, "pending.dat", &self.pending)?;
@@ -137,5 +186,38 @@ impl Store {
         let (k, next) = (self.tree.chain.params.puzzle.k, self.tree.chain.tip().height + 1);
         self.scheduled.retain(|t| reveal_round(t).is_some_and(|r| next < (r + 1) * k));
         self.scheduled.iter().filter(|t| t.tx.lock_height <= next).cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rime_chain::chain::DEVNET;
+
+    #[test]
+    fn file_log_reads_back_and_truncates() {
+        let path = std::env::temp_dir().join(format!("rime-log-{}.dat", std::process::id()));
+        let f = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        let log = FileLog { file: Mutex::new(f.try_clone().unwrap()), genesis: None, ends: vec![], stored: 0 };
+        let (mut c, mut pow, mut now) = (Chain::with_log(DEVNET, Box::new(log)), Pow::default(), DEVNET.genesis_time);
+        let mut mined = vec![];
+        for _ in 0..4 {
+            now += 120;
+            mined.push(c.mine([1; 48], &[], now, &mut pow).unwrap());
+        }
+        assert_eq!(c.blocks_from(1).collect::<Vec<_>>(), mined);
+        let len = f.metadata().unwrap().len();
+        assert_eq!(c.disconnect().as_ref(), mined.last());
+        assert!(f.metadata().unwrap().len() < len);
+        assert_eq!(c.block(4), None);
+        // A log opened over stored blocks replays them without rewriting the file.
+        let stored = f.metadata().unwrap().len();
+        let log = FileLog { file: Mutex::new(f.try_clone().unwrap()), genesis: None, ends: vec![], stored };
+        let mut d = Chain::with_log(DEVNET, Box::new(log));
+        for b in &mined[..3] {
+            d.connect(b.clone(), now, None).unwrap();
+        }
+        assert_eq!((f.metadata().unwrap().len(), d.state_digest()), (stored, c.state_digest()));
+        fs::remove_file(path).unwrap();
     }
 }

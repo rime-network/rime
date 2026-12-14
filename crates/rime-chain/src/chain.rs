@@ -6,13 +6,16 @@ use rime_core::alg::LATTICE;
 use rime_core::hash::{H48, h};
 use rime_core::puzzle::{Instance, prizes};
 use rime_core::tx::{Aux, Input, Output, POLICY_V0, Prevout, Tx};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub const COIN: u64 = 100_000_000;
 pub const MAX_WEIGHT: usize = 2_000_000;
 pub const MAX_VCOST: u32 = 300_000;
 const HALVING: u32 = 1_051_200;
 pub const MAX_FUTURE: u64 = 240;
+/// Deepest reorganization a node performs: undo data is kept for this many blocks (about two weeks),
+/// matching the recent-block window of a pruned node.
+pub const MAX_REORG: u32 = 10_080;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Params {
@@ -139,23 +142,54 @@ struct Undo {
     puzzle: Option<RoundUndo>,
     /// The round this block settled, removed from active state.
     settled: Option<(u32, RoundState)>,
+    /// Address index changes: each output's root (`false`) and each spent coin's root (`true`).
+    roots: Vec<(H48, bool)>,
+}
+
+/// Storage for main chain block bodies, indexed by height. [`Chain::new`] keeps them in memory;
+/// a node can keep them on disk so memory holds only headers and state.
+pub trait BlockLog: Send {
+    /// Stores the block at the next height.
+    fn push(&mut self, b: &Block);
+    /// Keeps only blocks below `height`.
+    fn truncate(&mut self, height: u32);
+    fn get(&self, height: u32) -> Option<Block>;
+}
+
+#[derive(Default)]
+pub struct MemoryLog(Vec<Block>);
+
+impl BlockLog for MemoryLog {
+    fn push(&mut self, b: &Block) {
+        self.0.push(b.clone());
+    }
+
+    fn truncate(&mut self, height: u32) {
+        self.0.truncate(height as usize);
+    }
+
+    fn get(&self, height: u32) -> Option<Block> {
+        self.0.get(height as usize).cloned()
+    }
 }
 
 pub struct Chain {
     pub params: Params,
     chain_id: H48,
-    blocks: Vec<Block>,
+    headers: Vec<Header>,
+    log: Box<dyn BlockLog>,
     ids: Vec<H48>,
     index: HashMap<H48, u32>,
     /// Cumulative work through each height.
     works: Vec<u128>,
     utxo: HashMap<Outpoint, Coin>,
     mmr: Mmr,
-    undo: Vec<Undo>,
-    /// Lowest block count reached by a rewind since the last `take_rewind`.
-    rewind: Option<usize>,
+    /// Undo data for the latest [`MAX_REORG`] blocks, oldest first.
+    undo: VecDeque<Undo>,
     /// Rounds with commits that have not settled yet.
     rounds: HashMap<u32, RoundState>,
+    /// For each address: outputs it received and coins it spent, on the main chain.
+    roots: HashMap<H48, (u32, u32)>,
 }
 
 /// Stages UTXO changes until the entire block passes validation.
@@ -310,15 +344,21 @@ fn coinbase(height: u32, value: u64, policy_root: H48) -> SignedTx {
 }
 
 impl Chain {
+    /// Creates a chain at genesis that keeps block bodies in memory.
     pub fn new(params: Params) -> Chain {
+        Chain::with_log(params, Box::new(MemoryLog::default()))
+    }
+
+    /// Creates a chain at genesis that stores block bodies in `log`.
+    pub fn with_log(params: Params, log: Box<dyn BlockLog>) -> Chain {
         let z = [0; 48];
         let header = Header {
             version: 1, height: 0, prev_id: z, time: params.genesis_time, target: params.limit.0, nonce: 0,
             tx_root: z, witness_root: z, hist_root: z, aux_root: z,
         };
         let mut c = Chain {
-            params, chain_id: params.chain_id(), blocks: vec![], ids: vec![], index: HashMap::new(), works: vec![],
-            utxo: HashMap::new(), mmr: Mmr::default(), undo: vec![], rewind: None, rounds: HashMap::new(),
+            params, chain_id: params.chain_id(), headers: vec![], log, ids: vec![], index: HashMap::new(), works: vec![],
+            utxo: HashMap::new(), mmr: Mmr::default(), undo: VecDeque::new(), rounds: HashMap::new(), roots: HashMap::new(),
         };
         c.push(Block { header, txs: vec![] }, Undo::default());
         c
@@ -331,17 +371,37 @@ impl Chain {
         self.works.push(self.works.last().copied().unwrap_or(0).saturating_add(work));
         self.index.insert(id, b.header.height);
         self.ids.push(id);
-        self.blocks.push(b);
-        self.undo.push(undo);
+        self.log.push(&b);
+        self.headers.push(b.header);
+        self.undo.push_back(undo);
+        if self.undo.len() > MAX_REORG as usize {
+            self.undo.pop_front();
+        }
     }
 
-    /// Disconnects the tip and restores the UTXO set. Returns `None` at genesis.
+    /// Checks whether the chain can disconnect blocks down to `height`.
+    pub fn can_rewind_to(&self, height: u32) -> bool {
+        self.tip().height - height < self.undo.len() as u32
+    }
+
+    /// Disconnects the tip and restores the UTXO set. Returns `None` at genesis or past [`MAX_REORG`].
     pub fn disconnect(&mut self) -> Option<Block> {
-        if self.blocks.len() == 1 {
+        let height = self.tip().height;
+        if height == 0 || self.undo.len() < 2 {
             return None;
         }
-        let (b, id, u) = (self.blocks.pop()?, self.ids.pop()?, self.undo.pop()?);
+        let b = self.log.get(height).expect("the log holds every main chain block");
+        let (id, u) = (self.ids.pop()?, self.undo.pop_back()?);
+        self.headers.pop();
+        self.log.truncate(height);
         self.index.remove(&id);
+        for (r, spend) in &u.roots {
+            let e = self.roots.get_mut(r).expect("indexed when connected");
+            if *spend { e.1 -= 1 } else { e.0 -= 1 }
+            if *e == (0, 0) {
+                self.roots.remove(r);
+            }
+        }
         self.works.pop();
         for o in &u.created {
             self.utxo.remove(o);
@@ -364,14 +424,7 @@ impl Chain {
                 self.rounds.remove(&p.round);
             }
         }
-        let n = self.blocks.len();
-        self.rewind = Some(self.rewind.map_or(n, |r| r.min(n)));
         Some(b)
-    }
-
-    /// Returns the lowest block count since the last call for file truncation, or `None` if no rewind occurred.
-    pub fn take_rewind(&mut self) -> Option<usize> {
-        self.rewind.take()
     }
 
     /// Returns the block's height on the main chain.
@@ -402,12 +455,27 @@ impl Chain {
         out
     }
 
-    pub fn blocks(&self) -> &[Block] {
-        &self.blocks
+    /// Returns the main chain block at `height`.
+    pub fn block(&self, height: u32) -> Option<Block> {
+        (height <= self.tip().height).then(|| self.log.get(height)).flatten()
+    }
+
+    /// Iterates main chain blocks from `height` to the tip.
+    pub fn blocks_from(&self, height: u32) -> impl Iterator<Item = Block> + '_ {
+        (height..=self.tip().height).map_while(|h| self.log.get(h))
+    }
+
+    pub fn header(&self, height: u32) -> Option<&Header> {
+        self.headers.get(height as usize)
     }
 
     pub fn tip(&self) -> &Header {
-        &self.blocks.last().expect("genesis exists").header
+        self.headers.last().expect("genesis exists")
+    }
+
+    /// Returns how many outputs `root` has received and how many of its coins were spent on the main chain.
+    pub fn root_history(&self, root: &H48) -> (u32, u32) {
+        self.roots.get(root).copied().unwrap_or_default()
     }
 
     pub fn tip_id(&self) -> H48 {
@@ -437,7 +505,7 @@ impl Chain {
     }
 
     fn median_time(&self) -> u64 {
-        let mut t: Vec<u64> = self.blocks.iter().rev().take(11).map(|b| b.header.time).collect();
+        let mut t: Vec<u64> = self.headers.iter().rev().take(11).map(|h| h.time).collect();
         t.sort_unstable();
         t[t.len() / 2]
     }
@@ -519,6 +587,26 @@ impl Chain {
             let entries = round.entries.len();
             st.entries.extend(round.entries);
             undo.puzzle = Some(RoundUndo { round: r, added, revealed: round.revealed.into_iter().collect(), entries });
+        }
+        // Index every output and spend, including outputs created and spent within this block.
+        let mut fresh: HashMap<Outpoint, H48> = HashMap::new();
+        for (k, t) in b.txs.iter().enumerate() {
+            if k > 0 {
+                for i in &t.tx.inputs {
+                    let o = (i.prev_txid, i.prev_index);
+                    let r = fresh.get(&o).copied().or_else(|| self.utxo.get(&o).map(|c| c.prev.output.policy_root));
+                    undo.roots.push((r.expect("validated inputs exist"), true));
+                }
+            }
+            let id = t.tx.txid();
+            for (i, out) in t.tx.outputs.iter().enumerate() {
+                fresh.insert((id, i as u32), out.policy_root);
+                undo.roots.push((out.policy_root, false));
+            }
+        }
+        for (r, spend) in &undo.roots {
+            let e = self.roots.entry(*r).or_default();
+            if *spend { e.1 += 1 } else { e.0 += 1 }
         }
         for o in &spent {
             // Outputs created and spent in the same block never enter the UTXO set.
@@ -656,7 +744,7 @@ impl Chain {
     }
 
     /// Mines and connects a block on a single thread.
-    pub fn mine(&mut self, payout: H48, pending: &[SignedTx], now: u64, pow: &mut Pow) -> Result<&Block, BlockError> {
+    pub fn mine(&mut self, payout: H48, pending: &[SignedTx], now: u64, pow: &mut Pow) -> Result<Block, BlockError> {
         let mut b = self.template(payout, pending, now);
         let key = self.pow_key(b.header.height);
         loop {
@@ -666,7 +754,7 @@ impl Chain {
             }
             b.header.nonce += 1;
         }
-        self.connect(b, now, None)?; // PoW was just verified locally.
-        Ok(self.blocks.last().expect("just connected"))
+        self.connect(b.clone(), now, None)?; // PoW was just verified locally.
+        Ok(b)
     }
 }

@@ -345,14 +345,14 @@ impl Node {
             _ if !ready => self.drop_peer(id, "handshake required"),
             Msg::GetBlocks(loc) => {
                 let c = &self.store.tree.chain;
-                let start = loc.iter().find_map(|x| c.height_of(x)).unwrap_or(0) as usize + 1;
+                let start = loc.iter().find_map(|x| c.height_of(x)).unwrap_or(0) + 1;
                 let (mut out, mut bytes) = (vec![], 0);
-                for b in c.blocks().iter().skip(start).take(BATCH_BLOCKS) {
+                for b in c.blocks_from(start).take(BATCH_BLOCKS) {
                     bytes += b.encode().len() + 4;
                     if bytes > BATCH_BYTES && !out.is_empty() {
                         break;
                     }
-                    out.push(b.clone());
+                    out.push(b);
                 }
                 self.send(id, Msg::Blocks(out));
             }
@@ -476,7 +476,7 @@ impl Node {
             }
             println!(
                 "height {}, block {}..., source: {src}, transfers: {}, next difficulty: {}",
-                t.height, short(&c.tip_id()), c.blocks().last().map_or(0, |b| b.txs.len() - 1), c.next_target().work()
+                t.height, short(&c.tip_id()), c.block(t.height).map_or(0, |b| b.txs.len() - 1), c.next_target().work()
             );
             self.broadcast(&announce, from);
             for t in resend {

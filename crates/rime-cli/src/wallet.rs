@@ -47,17 +47,23 @@ pub struct RootInfo {
 pub fn lookup(chain: &Chain, pending: &[SignedTx], roots: &[H48]) -> Vec<RootInfo> {
     let want: HashSet<&H48> = roots.iter().collect();
     let mut info: HashMap<H48, RootInfo> = HashMap::new();
-    let mut owner = HashMap::<Outpoint, H48>::new();
     let next = chain.tip().height + 1;
     let mut coins: HashMap<Outpoint, Prevout> = HashMap::new();
+    let mut owner = HashMap::<Outpoint, H48>::new();
+    for r in &want {
+        let (received, spent) = chain.root_history(r);
+        let i = info.entry(**r).or_default();
+        (i.used, i.exposed) = (received > 0, spent > 0);
+    }
     for (o, c) in chain.utxo().iter().filter(|(_, c)| want.contains(&c.prev.output.policy_root)) {
+        owner.insert(*o, c.prev.output.policy_root);
         if chain.mature(c, next) {
             coins.insert(*o, c.prev);
         } else {
             info.entry(c.prev.output.policy_root).or_default().immature += c.prev.output.value;
         }
     }
-    for t in chain.blocks().iter().flat_map(|b| &b.txs).chain(pending) {
+    for t in pending {
         for i in &t.tx.inputs {
             let o = (i.prev_txid, i.prev_index);
             if let Some(r) = owner.get(&o) {

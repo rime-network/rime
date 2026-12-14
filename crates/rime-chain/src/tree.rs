@@ -143,6 +143,9 @@ impl Tree {
         branch.reverse();
         // `drop_detached` keeps every side block rooted in the main chain.
         let fork = self.chain.height_of(&cur).expect("side branches root in the main chain");
+        if !self.chain.can_rewind_to(fork) {
+            return Err(BlockError::Header("reorganization deeper than MAX_REORG"));
+        }
         let mut old = vec![];
         while self.chain.tip().height > fork {
             let w = self.chain.work();

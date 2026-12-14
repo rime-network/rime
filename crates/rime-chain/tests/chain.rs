@@ -17,7 +17,7 @@ fn grow(c: &mut Chain, n: usize, pending: &[SignedTx]) {
 }
 
 fn spend(c: &Chain, height: usize, fee: u64) -> SignedTx {
-    spend_tx(&c.blocks()[height].txs[0].tx, fee)
+    spend_tx(&c.block(height as u32).unwrap().txs[0].tx, fee)
 }
 
 fn spend_tx(prev: &Tx, fee: u64) -> SignedTx {
@@ -57,12 +57,12 @@ fn spending_rules() {
     // A child can spend its parent in the same block. The miner collects both fees.
     let child = spend_tx(&t.tx, 300);
     grow(&mut c, 1, &[t.clone(), t.clone(), child]);
-    let b = c.blocks().last().unwrap();
+    let b = c.block(c.tip().height).unwrap();
     assert_eq!((b.txs.len(), b.txs[0].tx.outputs[0].value), (3, 49 * COIN + 800));
     assert_eq!(c.accepts(&[], &t), Err(BlockError::MissingCoin));
     let total: u64 = c.utxo().values().map(|x| x.prev.output.value).sum();
     assert_eq!(total, 11 * 49 * COIN);
-    for b in &c.blocks()[1..] { assert_eq!(Block::decode(&b.encode()).as_ref(), Ok(b)); }
+    for b in c.blocks_from(1) { assert_eq!(Block::decode(&b.encode()), Ok(b)); }
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn emission() {
 fn real_pow() {
     let (mut c, mut pow) = (Chain::new(DEVNET), Pow::default());
     c.mine(open().root(), &[], NOW, &mut pow).unwrap();
-    let good = c.blocks()[1].clone();
+    let good = c.block(1).unwrap();
     let mut fresh = Chain::new(DEVNET);
     let rejected = (1..200).filter(|i| {
         let mut b = good.clone();
@@ -136,7 +136,7 @@ mod fork {
         grow(&mut a, 10, &[]);
         // After 10 shared blocks, branch b grows one block longer and spends a coin also spent on a.
         let mut b = Chain::new(DEVNET);
-        for blk in &a.blocks()[1..] { b.connect(blk.clone(), NOW, None).unwrap(); }
+        for blk in a.blocks_from(1) { b.connect(blk.clone(), NOW, None).unwrap(); }
         let t = spend(&a, 1, 700);
         let mut tree = Tree::new(a);
         let a1 = next(&tree.chain, 1, std::slice::from_ref(&t));
@@ -152,11 +152,10 @@ mod fork {
         assert_eq!(tree.chain.tip_id(), before.0);
         assert_eq!(tree.accept_trusted(side[1].clone(), NOW), Ok(Accepted::Tip { disconnected: vec![a1.clone()] }));
         assert_eq!(state(&tree.chain), state(&b));
-        assert_eq!(tree.chain.take_rewind(), Some(11));
         assert_eq!(tree.accept_trusted(side[1].clone(), NOW), Ok(Accepted::Known));
         // Two more blocks on the old branch trigger a reorg back to it.
         let mut a = Chain::new(DEVNET);
-        for blk in &tree.chain.blocks()[1..11] { a.connect(blk.clone(), NOW, None).unwrap(); }
+        for blk in tree.chain.blocks_from(1).take(10) { a.connect(blk.clone(), NOW, None).unwrap(); }
         a.connect(a1, NOW, None).unwrap();
         for i in 0..2 {
             let blk = next(&a, 200 + i, &[]);
@@ -167,7 +166,7 @@ mod fork {
         assert_eq!(state(&tree.chain), state(&a));
         let orphan = next(&a, 30, &[]);
         let mut grandchild = Chain::new(DEVNET);
-        for blk in &a.blocks()[1..] { grandchild.connect(blk.clone(), NOW, None).unwrap(); }
+        for blk in a.blocks_from(1) { grandchild.connect(blk.clone(), NOW, None).unwrap(); }
         grandchild.connect(orphan, NOW, None).unwrap();
         assert_eq!(tree.accept_trusted(next(&grandchild, 31, &[]), NOW), Ok(Accepted::Orphan));
     }
@@ -177,7 +176,7 @@ mod fork {
         let mut a = Chain::new(DEVNET);
         grow(&mut a, 10, &[]);
         let mut b = Chain::new(DEVNET);
-        for blk in &a.blocks()[1..] { b.connect(blk.clone(), NOW, None).unwrap(); }
+        for blk in a.blocks_from(1) { b.connect(blk.clone(), NOW, None).unwrap(); }
         let mut tree = Tree::new(a);
         tree.accept_trusted(next(&tree.chain, 1, &[]), NOW).unwrap();
         let before = state(&tree.chain);
@@ -198,7 +197,7 @@ mod fork {
         let mut a = Chain::new(DEVNET);
         grow(&mut a, 10, &[]);
         let mut fork = Chain::new(DEVNET);
-        for blk in &a.blocks()[1..10] { fork.connect(blk.clone(), NOW, None).unwrap(); }
+        for blk in a.blocks_from(1).take(9) { fork.connect(blk.clone(), NOW, None).unwrap(); }
         let mut tree = Tree::new(a);
         // The same header arrives first with a tampered body, on the tip and on a side branch.
         let good = next(&tree.chain, 1, &[]);
@@ -218,7 +217,7 @@ mod fork {
         let mut a = Chain::new(DEVNET);
         grow(&mut a, 10, &[]);
         let mut b = Chain::new(DEVNET);
-        for blk in &a.blocks()[1..] { b.connect(blk.clone(), NOW, None).unwrap(); }
+        for blk in a.blocks_from(1) { b.connect(blk.clone(), NOW, None).unwrap(); }
         let mut tree = Tree::new(a);
         for i in 0..3 {
             tree.accept_trusted(next(&tree.chain, i, &[]), NOW).unwrap();
@@ -230,7 +229,7 @@ mod fork {
         bad.txs[0].tx.outputs[0].value += 1;
         (bad.header.tx_root, bad.header.witness_root) = bad.roots();
         let mut skip = Chain::new(DEVNET);
-        for blk in &b.blocks()[1..] { skip.connect(blk.clone(), NOW, None).unwrap(); }
+        for blk in b.blocks_from(1) { skip.connect(blk.clone(), NOW, None).unwrap(); }
         skip.connect(next(&b, 101, &[]), NOW, None).unwrap();
         let mut child = next(&skip, 102, &[]);
         child.header.prev_id = bad.header.id();

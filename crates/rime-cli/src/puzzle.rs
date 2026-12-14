@@ -40,8 +40,8 @@ pub fn info(chain: &Chain, r: u32) -> PuzzleInfo {
     let st = chain.round_state(r);
     let settle = (r + 1) * rules.k + rules.confirm;
     let paid = (r >= 1 && height >= settle).then(|| {
-        let outs = &chain.blocks()[settle as usize].txs[0].tx.outputs[1..];
-        outs.iter().map(|o| (o.policy_root, o.value)).collect()
+        let cb = chain.block(settle).expect("settled on the main chain").txs.swap_remove(0);
+        cb.tx.outputs[1..].iter().map(|o| (o.policy_root, o.value)).collect()
     });
     PuzzleInfo {
         height, round: r, seed: chain.puzzle_seed(r), pool: chain.pool(r),
