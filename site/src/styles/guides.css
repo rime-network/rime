@@ -41,3 +41,6 @@
   .tour { padding: 14px; }
   .tour button { padding-inline: 9px; }
 }
+.notice { margin: 8px 0 28px; padding: 18px 22px; border: 1px solid var(--line); border-left: 2px solid var(--accent); border-radius: var(--radius); background: var(--surface); }
+.notice h3 { margin: 0 0 6px; font-size: 1rem; }
+.notice p { margin: 0; }

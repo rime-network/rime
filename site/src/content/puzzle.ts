@@ -1,7 +1,7 @@
 export const overview = {
-  label: 'Commit / Reveal',
-  title: 'Puzzle track',
-  intro: 'The puzzle track draws 2% of each block subsidy, initially 1 RIME per block. Each MAIN round pools the shares of its 180 blocks, initially 180 RIME. Rankings do not affect fork choice.',
+  label: 'F0 / Manhattan tour',
+  title: 'Find a shorter way home.',
+  intro: 'Visit 16,384 points exactly once and return to the start, measuring distance along the grid. Each round lasts 180 blocks, and the five best distinct scores share a pool funded by 2% of the block subsidy, initially 180 RIME. Vacant prizes are never minted. Rankings never affect fork choice.',
 }
 
 export const timeline = {

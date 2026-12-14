@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom'
 import Header from '../components/Header'
 import ArrowLink from '../components/ArrowLink'
 import Genesis from '../components/Genesis'
+import Mark from '../components/Mark'
 import NetworkStatus from '../components/NetworkStatus'
 import { tagline, principle, mining, machine, status } from '../content/home'
 import '../styles/home.css'
@@ -11,7 +12,7 @@ function Hero() {
     <section className="hero" aria-labelledby="rime">
       <Genesis />
       <div className="hero-copy">
-        <img src={import.meta.env.BASE_URL + 'favicon.svg'} width="52" height="52" alt="Rime" />
+        <Mark />
         <h1 id="rime">Rime</h1>
         <p>{tagline}</p>
         <div className="actions">
@@ -80,7 +81,7 @@ export default function Home() {
           <span className="eyebrow">{status.label}</span>
           <div>
             <h2>{status.title}</h2>
-            <p>{status.text}</p>
+            <p>{status.text} The <a href={status.faucet}>faucet</a> sends test coins for your first transaction.</p>
             <NetworkStatus />
             <p>{status.note}</p>
             <ArrowLink to={status.to}>{status.link}</ArrowLink>

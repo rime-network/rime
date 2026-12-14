@@ -1,10 +1,10 @@
 export const overview = {
   label: 'F0 / Manhattan TSP',
   title: 'Playground',
-  intro: 'Visit every point once and return to your start. Each leg costs the horizontal distance plus the vertical distance. Can you beat the strip tour?',
+  intro: 'Visit every point once and return to the start. Each move costs its horizontal and vertical distance combined. Can you beat the strip tour?',
 }
 
-export const practice = 'Practice instances are not on chain. On the testnet, rounds use a seed derived from blocks.'
+export const practice = 'Practice runs in your browser; no wallet or node needed. Testnet rounds derive their points from block hashes.'
 export const mobile = 'The playground needs a larger screen. Open this page on a laptop or desktop to practice.'
 export const modes = [
   {

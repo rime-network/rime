@@ -6,7 +6,7 @@ const PHASES = {
   closed: 'Round 0 takes no entries; the first puzzle opens at the next round boundary.',
   commit: 'Solvers are committing to hidden tours. Commit before the phase ends.',
   quiet: 'Commitments are closed. Reveals open after the quiet blocks.',
-  reveal: 'Committed solvers are revealing their tours. Scores below are final once revealed.',
+  reveal: 'Committed solvers are revealing their tours. Standings may change until the round settles.',
 }
 
 export default function CurrentRound() {

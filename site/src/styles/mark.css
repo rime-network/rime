@@ -1,0 +1,19 @@
+.mark circle { transform-box: fill-box; transform-origin: center; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .mark circle { animation: mark-form 420ms cubic-bezier(.2, .7, .2, 1) both; }
+  .mark .mark-center { animation-delay: 120ms; }
+  .mark .mark-edge { animation-delay: 360ms; }
+  .mark .mark-corner { animation-delay: 560ms; }
+  .mark .mark-center.glint { animation: mark-glint 900ms cubic-bezier(.3, 0, .2, 1); }
+}
+
+@keyframes mark-form {
+  from { opacity: 0; transform: scale(.4); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes mark-glint {
+  0%, 100% { transform: scale(1); filter: none; }
+  35% { transform: scale(1.22); filter: drop-shadow(0 0 1.6px var(--accent)); }
+}

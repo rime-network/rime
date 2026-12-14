@@ -1,6 +1,6 @@
 # Known issues and limitations
 
-Rime is experimental. This list describes the current testnet build (T0, network `testnet-t0r1`). It is kept short and honest; if something here is worse than described, please report it (see [SECURITY.md](../SECURITY.md)).
+This document lists the known limitations of the T0 public testnet (`testnet-t0r1`). If something here is worse than described, report it privately (see [SECURITY.md](../SECURITY.md)).
 
 ## Security
 

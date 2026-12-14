@@ -69,7 +69,7 @@ balance, send, status, and puzzle use local RPC when the node is running.
 
 encrypted wallets ask for their passphrase, or read RIME_PASSPHRASE (and RIME_NEW_PASSPHRASE when changing it).
 
-warning: experimental software; test coins have no value. The testnet may be reset at any time.";
+warning: unaudited software; test coins have no value. The testnet may be reset at any time.";
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

@@ -8,13 +8,13 @@ export default function NetworkStatus() {
   const [status, setStatus] = useState<Status | null | undefined>(undefined)
   useEffect(() => poll(getStatus, setStatus), [])
   if (status === undefined) return <p className="note">Loading live network status…</p>
-  if (status === null) return <p className="note">The seed node is unreachable right now. Your own node still works.</p>
+  if (status === null) return <p className="note">Live network status is unavailable. Check your own node with rime status.</p>
   const p = status.puzzle
   return (
     <dl className="live" aria-live="polite">
       <div><dt>Network</dt><dd>{status.network}</dd></div>
       <div><dt>Height</dt><dd>{status.height.toLocaleString('en-US')}</dd></div>
-      <div><dt>Hashes per block</dt><dd>{status.hashesPerBlock.toLocaleString('en-US')}</dd></div>
+      <div><dt>Expected hashes, next block</dt><dd>{status.hashesPerBlock.toLocaleString('en-US')}</dd></div>
       <div><dt>Issued</dt><dd>{rime(status.supply)}</dd></div>
       {p && <div><dt>Puzzle</dt><dd>{p.phase === 'closed'
         ? `Round ${p.round + 1} opens at block ${p.phaseEnds.toLocaleString('en-US')}`

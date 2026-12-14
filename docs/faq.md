@@ -2,7 +2,11 @@
 
 ## What is Rime?
 
-An experimental proof-of-work chain with a UTXO ledger, built in Rust to stay secure if large quantum computers arrive or if a post-quantum signature scheme turns out to be weak. Coins are locked by spending policies that combine hash-based (SLH-DSA) and lattice-based (ML-DSA) signatures. The [whitepaper](whitepaper.md) has the full design.
+A proof-of-work chain written in Rust. Its default spending policy requires two post-quantum signatures, one lattice-based (ML-DSA) and one hash-based (SLH-DSA). If either scheme alone becomes forgeable, the other still protects the funds, under the assumptions in the [whitepaper](whitepaper.md).
+
+## Why "Rime"?
+
+Rime is ice that gathers on a cold surface, grain by grain. It is also an old spelling of *rhyme*. The smallest unit of RIME is the grain, and the maintainer's pseudonym, Shimotsuki, means *frost month*.
 
 ## Do the coins have value? Is there a token sale?
 

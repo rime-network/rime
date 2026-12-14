@@ -3,7 +3,7 @@ import Commands from '../components/Commands'
 import ArrowLink from '../components/ArrowLink'
 import NetworkStatus from '../components/NetworkStatus'
 import { overview, equipment, setup } from '../content/mine'
-import { warning } from '../content/shared'
+import { notice } from '../content/shared'
 import '../styles/guides.css'
 
 export default function Mine() {
@@ -21,7 +21,10 @@ export default function Mine() {
       </section>
       <section>
         <h2>{setup.title}</h2>
-        <p><strong>{warning}</strong> {setup.warning}</p>
+        <aside className="notice">
+          <h3>{notice.title}</h3>
+          <p>{notice.text} <a href="https://github.com/shimotsuki-ren/rime/blob/main/docs/known-issues.md">Known issues</a></p>
+        </aside>
         <p>{setup.intro}</p>
         <Commands code={setup.build} />
         <p className="note">{setup.path}</p>

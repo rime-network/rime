@@ -30,7 +30,7 @@ Neither network has economic value. There is no promise of an airdrop or convers
 | PoW | Standard RandomX v1, **key epoch 16,384, lag 64**. Bind the PoW key to the chain ID |
 | ASERT | Use **τ = 3,600 s** for T0. Freeze the T1 value from {1800, 3600, 7200, 14400, 28800} based on the simulation matrix |
 | Network isolation | Derive the chain ID from the genesis manifest and bind it to sighash, message signatures, puzzle seeds, the handshake, and the KDF. Use separate address HRPs `drime` / `trime` / `rime` |
-| aux_root | Keep all zeros for T0. For T1, use the Merkle root of an ordered (type, commitment) list. Nodes check only structure for unknown types |
+| aux_root | Keep all zeros for T0. For T1, use the Merkle root of an ordered (type, commitment) list. Nodes check only structure for unknown types. *Superseded: the typed aux list shipped with the `testnet-t0r1` reset (RFC 0002).* |
 | Puzzle subsidy | **2%**, no rollover |
 | Rank prizes | Fixed shares of 40/25/15/12/8. With fewer than 5 places filled, leave vacant shares unminted and undistributed |
 | Deduplication and ties | **One place per score**. The earliest commit wins among entries with the same score. The rest remain valid transactions but earn no prize. Remove tie_key |
@@ -116,5 +116,5 @@ The 3–4 weeks are a target. If the criteria are unmet, the offline Playground 
 
 1. **Puzzle subsidy share: 2%.** First place earns 72 RIME per round, roughly 1.5 PoW blocks. 5% was rejected for T0: a larger prize raises the incentive to reorganize the chain around settlement. Raising the share to 3% is considered only after at least 28 days (about 112 rounds) of observation, and only if: the median round has at least 15 valid independent solutions; solvers from at least five distinct maintainers take part consistently; no single known solver family wins 60% or more of prizes; hashpower shows no sustained concentration; and no contest-related reorg clustering is observed.
 2. **Default address: Vault.** Every spend carries both signatures: about 13.5 KB per transaction (5.6 KB for Standard), and about 1 second to sign on a laptop. Funds stay safe if either signature scheme breaks. Standard remains available as an explicit choice.
-3. **Two-stage release.** The resettable plaintext T0 ships first, targeting 3–4 weeks; T1 follows on a new genesis.
+3. **Two-stage release.** The resettable T0 ships first, targeting 3–4 weeks; T1 follows on a new genesis. (T0 launched with plaintext transport; encrypted transport arrived in v0.2.)
 4. **Name.** Rime (ticker RIME, smallest unit grain, address prefix `rime1`, hash domains `RIME/…`).

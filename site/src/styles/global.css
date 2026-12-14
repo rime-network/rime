@@ -115,3 +115,7 @@ tr:last-child td { border: none; }
 .live div { padding: 14px 16px; margin: 0 -1px -1px 0; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .live dt { color: var(--muted); font-size: .85rem; }
 .live dd { margin: 4px 0 0; font: .95rem/1.4 var(--mono); overflow-wrap: anywhere; }
+.footer .motto { font-family: var(--mono); letter-spacing: .04em; }
+.footer nav { display: flex; gap: 24px; }
+.footer a { text-decoration: none; }
+.footer a:hover { color: var(--text); }

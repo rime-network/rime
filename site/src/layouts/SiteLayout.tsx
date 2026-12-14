@@ -2,7 +2,6 @@ import { Suspense, useLayoutEffect } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import type { SiteRoute } from '../routes'
 import Header from '../components/Header'
-import { warning } from '../content/shared'
 
 // Run after the lazy page has mounted, including on direct links to a section.
 function PagePosition() {
@@ -23,7 +22,7 @@ function PagePosition() {
 export default function SiteLayout({ route: { Page, path, title } }: { route: SiteRoute }) {
   const home = path === '/'
   useLayoutEffect(() => {
-    document.title = home ? title : title + ' · Rime (RIME)'
+    document.title = home ? title : title + ' · Rime'
   }, [title, home])
 
   return (
@@ -37,8 +36,12 @@ export default function SiteLayout({ route: { Page, path, title } }: { route: Si
         </Suspense>
       </main>
       <footer className="container footer">
-        <span>{warning}</span>
-        <span>Nothing on this site is investment advice.</span>
+        <span className="motto">Grain by grain.</span>
+        <nav aria-label="Project links">
+          <a href="https://github.com/shimotsuki-ren/rime">GitHub</a>
+          <a href="https://github.com/shimotsuki-ren/rime/blob/main/docs/faq.md">FAQ</a>
+          <a href="https://github.com/shimotsuki-ren/rime/blob/main/docs/known-issues.md">Known issues</a>
+        </nav>
       </footer>
     </>
   )

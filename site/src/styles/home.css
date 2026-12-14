@@ -8,7 +8,7 @@
   overflow: hidden;
 }
 .hero-copy { padding: 48px 16px; transform: translateY(max(-16svh, -200px)); }
-.hero-copy img { display: block; margin: 0 auto clamp(20px, 3.25svh, 36px); height: clamp(40px, 6.3svh, 64px); width: auto; }
+.hero-copy .mark { display: block; margin: 0 auto clamp(20px, 3.25svh, 36px); height: clamp(40px, 6.3svh, 64px); width: auto; }
 .hero h1 {
   font: 500 clamp(4rem, min(12vw, 16svh), 10rem)/1 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
   letter-spacing: -.07em;
@@ -70,6 +70,6 @@
   .hero { min-height: 480px; }
   .hero-copy { transform: translateY(-54px); padding: 24px 0; }
   .hero h1 { font-size: 4rem; }
-  .hero-copy img { height: 32px; margin-bottom: 12px; }
+  .hero-copy .mark { height: 32px; margin-bottom: 12px; }
   .actions { margin-top: 18px; }
 }

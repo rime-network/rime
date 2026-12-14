@@ -4,29 +4,22 @@ import { useEffect, useRef } from 'react'
 // collapsed into a single point. Layout follows rime-chain's Header.
 
 const H = 96 // hex chars in an H48
+const ZERO = '0'.repeat(H)
 
-function hex(n: number, random: () => number) {
-  let s = ''
-  for (let i = 0; i < n; i++) s += '0123456789abcdef'[(random() * 16) | 0]
-  return s
-}
-
-function fields(): [string, string][] {
-  let seed = 20261209
-  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
-  return [
-    ['version', '01000000'],
-    ['height', '00000000'],
-    ['prev_id', '0'.repeat(H)],
-    ['time', '80f5376900000000'],
-    ['target', 'ffff0f20'],
-    ['nonce', hex(16, random)],
-    ['tx_root', hex(H, random)],
-    ['witness_root', hex(H, random)],
-    ['hist_root', hex(H, random)],
-    ['aux_root', '0'.repeat(H)],
-  ]
-}
+// The real testnet-t0r1 genesis header (vectors/consensus.json): 261 of its
+// 268 bytes are zero.
+const FIELDS: [string, string][] = [
+  ['version', '01000000'],
+  ['height', '00000000'],
+  ['prev_id', ZERO],
+  ['time', 'd0771f6b00000000'],
+  ['target', '00000120'],
+  ['nonce', '0000000000000000'],
+  ['tx_root', ZERO],
+  ['witness_root', ZERO],
+  ['hist_root', ZERO],
+  ['aux_root', ZERO],
+]
 
 const SPEED = 110 // characters per second
 const HOLD = 1.6 // seconds the full header stays
@@ -41,12 +34,12 @@ export default function Genesis() {
     const canvas = ref.current!
     const ctx = canvas.getContext('2d')
     if (!ctx) return
-    const lines = fields()
+    const lines = FIELDS
     const total = lines.reduce((n, [, v]) => n + v.length, 0)
     const typing = total / SPEED
     const cycle = typing + HOLD + FOLD + REST
     const still = window.matchMedia('(prefers-reduced-motion: reduce)')
-    let w = 0, h = 0, frame = 0, visible = true
+    let w = 0, h = 0, frame = 0, visible = true, folded = -1
     let start = performance.now()
 
     const draw = (t: number) => {
@@ -131,7 +124,14 @@ export default function Genesis() {
     const tick = (now: number) => {
       frame = 0
       if (still.matches || !visible || document.hidden) return
-      draw((now - start) / 1000)
+      const t = (now - start) / 1000
+      draw(t)
+      // Tell the mark when the header has folded into its point.
+      const n = Math.floor(t / cycle)
+      if (t % cycle >= typing + HOLD + FOLD && folded !== n) {
+        folded = n
+        window.dispatchEvent(new Event('rime:block'))
+      }
       frame = requestAnimationFrame(tick)
     }
     const play = () => {
@@ -150,6 +150,7 @@ export default function Genesis() {
     }
     const onMotion = () => {
       start = performance.now()
+      folded = -1
       resize()
       play()
     }

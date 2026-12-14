@@ -1,7 +1,7 @@
 export const overview = {
-  label: 'Rust / v0.4',
-  title: 'Roadmap and status',
-  intro: 'Progress follows the milestones and exit criteria in section 13 of the whitepaper. T0 is a resettable public testnet with no economic value. After the remaining work in RFC 0001, T1 starts with a new genesis and no carried balances.',
+  label: 'Implementation / T0',
+  title: 'Roadmap',
+  intro: 'The public testnet supports mining, transfers and puzzle rounds. Work toward T1 covers a persistent chainstate, snapshot commitments and an activation mechanism for protocol upgrades (RFC 0002). T1 starts from a new genesis; balances do not carry over. Milestones and exit criteria follow section 13 of the whitepaper.',
 }
 
 interface Milestone {
@@ -18,7 +18,7 @@ export const milestones: Milestone[] = [
   },
   {
     id: 'M1', title: 'Encoding, cryptography and policies', status: 'Partial',
-    detail: 'Signatures and spending policies have experimental implementations. The full scope includes a static analyzer, property tests for encoding round trips and witness bounds, and fuzzing.',
+    detail: 'Signature verification and spending policies are implemented. A static analyzer, property tests for encoding round trips and witness bounds, and fuzzing remain in scope.',
   },
   {
     id: 'M2', title: 'Benchmarks', status: 'Partial',

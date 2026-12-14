@@ -1,8 +1,8 @@
-# Rime — A PoW UTXO chain that avoids reliance on a single hardness assumption
+# Rime — A proof-of-work ledger with dual post-quantum signatures
 
 **Technical whitepaper · Draft v0.4 · 2026-12-09**
 
-> **Status.** Design draft. The unaudited Rust implementation runs on devnet and includes both mining tracks. T0 is a resettable public testnet with no economic value. T1 starts from a new genesis without carried balances after the remaining work in RFC 0001. Snapshots and light clients remain future work. Desktop timings were measured on one M4 laptop (see 5.5 and 8.2, code in `bench/`). Timings marked “benchmark pending” are unmeasured order-of-magnitude estimates only. Nothing in this document constitutes investment advice.
+> **Status.** Design draft. The Rust implementation runs the T0 public testnet (`testnet-t0r1`) with both mining tracks; it awaits an independent audit. Features planned for later releases are marked in §13, and RFC 0002 specifies the T1 consensus changes. Desktop timings were measured on one M4 laptop (see 5.5 and 8.2, code in `bench/`). Timings marked “benchmark pending” are order-of-magnitude estimates.
 
 ---
 
@@ -31,7 +31,7 @@
 
 ## 0. Abstract
 
-Rime is an experimental public blockchain implemented in Rust with a UTXO ledger and PoW consensus. Its starting point was an event on 2026-11-30, when an asymptotically faster quantum algorithm emerged for the structured lattice problems underlying ML-KEM / ML-DSA. The attack remains far from practical and both algorithms are still recommended, but it illustrates a point. **Any single hardness assumption may weaken over the lifetime of a chain. The protocol must let users switch assumptions without losing coins.**
+A ledger can outlive a signature scheme. An output created today may be spent decades from now, and confidence in the scheme that locks it may change in between. Rime is a proof-of-work UTXO chain, implemented in Rust, built so that **no single hardness assumption can take the coins with it: users must be able to move between assumptions without losing funds.**
 
 Five ideas underpin the design.
 
@@ -41,7 +41,7 @@ Five ideas underpin the design.
 4. **Accessible participation first.** We cap block weight at 2 MWU. Planned features include UTXO snapshot commitments for faster sync (T1+), FlyClient-style proofs for light wallets and a share chain for small miners. An ordinary laptop is the baseline device. Phones serve only as wallets and do not mine or compete.
 5. **Machine readability.** Fixed-width little-endian integers, no varints, a unique encoding, fixed 57-byte outputs and explicit transaction fees. Static analysis determines spendability, witness size bounds and verification cost without executing a policy. There are no AI-specific features.
 
-The trade-off is worth stating up front. Post-quantum signatures are large. A 1-in-2-out Vault transaction is about 13.5 KB, allowing about **1.18 TPS**. The Standard lattice path uses about 5.6 KB and allows about **2.72 TPS**.
+The principal cost is block space: post-quantum signatures are large. A 1-in-2-out Vault transaction is about 13.5 KB, allowing about **1.18 TPS**. The Standard lattice path uses about 5.6 KB and allows about **2.72 TPS**.
 
 ---
 
@@ -79,9 +79,11 @@ No specialized hardware is required.
 
 ## 2. Background and design goals
 
-### 2.1 The event
+### 2.1 The lifetime of an output
 
-On 2026-11-30, Anthropic disclosed a set of theoretical papers on lattice cryptography. We could not access the original papers. The following account relies entirely on secondary reporting.
+An output created today may first be spent twenty years from now, and its owner may do nothing in between. Over that interval the security of the signature scheme that locks it can change considerably. This raises two questions. If one signature scheme becomes forgeable, what still prevents an unauthorized spend? If the network retires that scheme, what still lets the owner spend? Rime answers both with committed spending policies, two families of post-quantum signatures and explicit rules for retiring an algorithm.
+
+The question became concrete on 2026-11-30, when Anthropic disclosed a set of theoretical papers on lattice cryptography. We could not access the original papers; the following account relies entirely on secondary reporting.
 
 - The main result is a quantum algorithm for certain module-lattice problems that is asymptotically faster than known methods (reportedly quasi-polynomial time). The speedup depends on the ring degree. All ML-KEM / ML-DSA security levels fix the degree at 256 and increase security by raising the rank.
 - Anthropic said this reduced its long-term confidence in structured lattices. Other papers in the same group strengthened confidence in unstructured lattices.
@@ -91,7 +93,7 @@ On 2026-11-30, Anthropic disclosed a set of theoretical papers on lattice crypto
 - The reports did not mention any impact on SLH-DSA. Its security depends solely on hash function properties and is independent of lattices.
 - Some commentators noted that several claims of quantum lattice attacks since 2024 were later withdrawn or refuted. These conclusions, too, need time to settle.
 
-The market reaction far exceeded what the technical facts warranted. BTC briefly fell to a two-year low of about $51k, and the NSA urged faster migration.
+The design argument does not depend on this result: it would stand even if every reported attack were withdrawn.
 
 ### 2.2 Lessons
 
@@ -138,7 +140,7 @@ Non-goals
 | Fork choice | RandomX proof of work + honest majority of hashpower |
 | Transport confidentiality | X25519 **or** ML-KEM-768 |
 
-One point deserves emphasis. Forgery resistance in the `Or` template depends on the **weaker** algorithm. Redundancy improves availability (funds remain recoverable) without adding the security strengths together. Hashes conceal the public keys, and the sunset rules below make this design reasonable.
+Forgery resistance in the `Or` template depends on the **weaker** algorithm. Redundancy improves availability (funds remain recoverable) without adding the security strengths together. Hashes conceal the public keys, and the sunset rules below make this design reasonable.
 
 ### 3.3 Scenario A — Lattice cryptography breaks
 
@@ -666,7 +668,7 @@ Standard RandomX v1 measurements (Apple M4, 10 cores, 16 GB, `randomx-rs` 1.6.0,
 
 **Fork choice.** Select the valid chain with the most cumulative work.
 
-**A candid risk assessment.** Small CPU-friendly chains are vulnerable to attacks using rented cloud CPUs or botnets. This is inherent to the RandomX approach. Possible mitigations include higher confirmation requirements at exchanges and soft penalties for deep reorganizations. Neither has been adopted in consensus. This remains open.
+**Rented hashpower.** Small CPU-friendly chains are vulnerable to attacks using rented cloud CPUs or botnets. This is inherent to the RandomX approach. Possible mitigations include higher confirmation requirements at exchanges and soft penalties for deep reorganizations. Neither has been adopted in consensus. This remains open.
 
 ### 8.3 Puzzle track rules
 
@@ -827,7 +829,7 @@ The two prize outputs total 117 RIME and become spendable after 100 blocks. The 
 | **Reorganization bounty** | Copying a revealed solution into the commit window requires rewriting at least 21 blocks. Initially first place pays 72 RIME and the whole pool is 180 RIME, compared with 20 × 49 = 980 RIME in miner subsidies over the quiet period | Consider reorganization incentives before raising the share |
 | **Adding families** | Older nodes cannot score unknown families and thus cannot verify the settlement coinbase | **Requires a hard fork**. Keep the family registry small and stable |
 
-**The trade-off between fun and fairness, plainly stated.** Sybil attacks will consume any universal reward on a chain without identities, ultimately turning it into a contest for some resource. We therefore keep the puzzle track a pure skill competition with a public leaderboard, a regular cadence and entry open to people and agents. Anyone can recompute results in O(n). Ordinary users seeking small, steady payouts could use the proposed share chain (9.4). The puzzle track serves a different purpose.
+**Competition without identities.** Sybil attacks will consume any universal reward on a chain without identities, ultimately turning it into a contest for some resource. We therefore keep the puzzle track a pure skill competition with a public leaderboard, a regular cadence and entry open to people and agents. Anyone can recompute results in O(n). Ordinary users seeking small, steady payouts could use the proposed share chain (9.4). The puzzle track serves a different purpose.
 
 ---
 
@@ -837,7 +839,7 @@ The two prize outputs total 117 RIME and become spendable after 100 blocks. The 
 
 RandomX fast mode needs about 2 GiB, potentially beyond phones and browsers. Should we reduce memory requirements?
 
-We conclude that **memory requirements should stay unchanged and phones should stay out of mining** for four reasons.
+Rime keeps **the standard RandomX memory requirements and leaves phones out of mining**, for four reasons.
 
 1. **Less memory would not help phones.** The main obstacles are sustained power draw, heat, the operating system killing background processes and app store restrictions on on-device mining. iOS disallows JIT, forcing interpreted RandomX execution and costing another order of magnitude in speed.
 2. **Less memory helps attackers too.** A smaller dataset equally benefits low-end machines in botnets and potential specialized hardware.
@@ -851,7 +853,7 @@ We divide the roles by device.
 
 ### 9.2 Light clients (phones and browsers)
 
-Everything is hash-based, with no trusted setup and no components vulnerable to quantum attack.
+Everything is hash-based, with no trusted setup and no reliance on lattice or elliptic-curve assumptions (the open question on Grover and memory-hard PoW, §14, still applies).
 
 **FlyClient-style chain proof.** Each header’s `hist_root` is the MMR root of all preceding headers. Internal nodes carry the cumulative work of their subtrees. After obtaining the tip header, the client randomly samples historical headers from a distribution biased toward recent blocks and checks their MMR paths and PoW.
 
@@ -867,7 +869,7 @@ Everything is hash-based, with no trusted setup and no components vulnerable to 
 
 **Transaction inclusion proof.** A Merkle path under `tx_root` takes about 9 levels × 48 B = 432 B, plus a 268 B header.
 
-**Finding your coins.** Policy roots are opaque, so light wallets need filters. Each block generates a compact filter (a Golomb-coded set of policy roots created and outpoints spent in that block). Its hash would enter `aux_root` in T1 or later. T0 reserves this field as zero. Wallets download filters, match locally and request proofs only for matching blocks, without disclosing their addresses to the server.
+**Finding your coins.** Policy roots are opaque, so light wallets need filters. Each block generates a compact filter (a Golomb-coded set of policy roots created and outpoints spent in that block). Its hash would be committed in the block's aux list as type 2 (reserved by RFC 0002). Wallets download filters, match locally and request proofs only for matching blocks, without disclosing their addresses to the server.
 
 **Signing.** Standard’s ML-DSA signing takes about 0.4 ms on desktop and is expected to take milliseconds on phones and browsers (benchmark pending).
 
@@ -896,7 +898,7 @@ At 4 MWU, a fully loaded chain approaches 1 TB per year and nearly 80 GB per mon
 
 Keeping only base history (discarding witnesses) takes about 16.2 GB/year.
 
-**Fast sync via UTXO snapshot commitments (T1+ design).** T0 leaves `aux_root` zero. Snapshot points occur every 5,040 blocks (about 7 days). Sort the UTXO set at the snapshot point by outpoint, serialize canonically, split into 1 MiB chunks and compute the Merkle root. Commit this root in `aux_root` of the 720th block after the snapshot point, giving nodes a full day to compute it in the background.
+**Fast sync via UTXO snapshot commitments (T1 design, RFC 0002).** T0 blocks carry an empty aux list. Snapshot points occur every 5,040 blocks (about 7 days). Sort the UTXO set at the snapshot point by outpoint, serialize canonically, split into 1 MiB chunks and compute the Merkle root. Commit this root as aux type 1 in the 720th block after the snapshot point, giving nodes a full day to compute it in the background.
 
 A new node syncs as follows.
 
@@ -998,7 +1000,7 @@ Key per direction = SHA3-384(direction tag, chain_id, both messages, DH(e, e), M
 
 ## 11. Machine-readable conventions
 
-This section specifies our commitments to easy integration for all programs, regardless of whether they use AI.
+This section describes the conventions available to any program that reads, builds or verifies Rime transactions.
 
 1. **Unique encoding.** Fixed-width little-endian integers, no varints, fixed-width length prefixes, no optional fields or omitted defaults. Re-encoding after decoding must reproduce every byte or the encoding is invalid.
 2. **Fixed-size structures.** Outputs are 57 B, inputs 56 B and headers 268 B. Offsets are directly computable.
@@ -1037,14 +1039,14 @@ All three share the same semantics. Older nodes treat them as unconditionally va
 ### 12.3 Sunset process
 
 1. **Deprecated.** Release a new version. Wallets stop using the algorithm for new addresses and prompt users to migrate. Consensus is unchanged.
-2. **Sunset soft fork.** Combine miner signaling with a flag day. After activation the rules in 5.3 apply.
+2. **Sunset soft fork.** Deploy it through height-based miner signaling (RFC 0002: 5,040-block windows, 90% threshold, no forced activation and no wall-clock dependency). After activation the rules in 5.3 apply.
 3. In emergencies, steps 1 and 2 can be combined, but community coordination is still required. A PoW chain has no administrator key and should never have one.
 
 Funds with unexposed public keys remain safe during the window before sunset takes effect (3.3). This reduces dependence on the speed of the soft fork and is the main benefit of hiding public keys behind hashes.
 
 ### 12.4 Changing hashes
 
-See 3.4. This requires a new `policy_version` (new outputs commit to policies with the new hash) and a header version upgrade. The old hash still protects old outputs, requiring active migration by users. This paper offers no better solution.
+See 3.4. This requires a new `policy_version` (new outputs commit to policies with the new hash) and a header version upgrade. The old hash still protects old outputs, requiring active migration by users. A migration that needs no action from holders remains an open problem.
 
 ### 12.5 Changing PoW
 
@@ -1118,6 +1120,10 @@ rime-node        daemon, RPC (simulate / explain / analyze)
 13. **Sunset governance.** Who decides when an algorithm is insecure? What thresholds and time limits apply to miner signaling? How can we prevent accidental activation in a panic? The event discussed here illustrates when to refrain from sunset. The decision was to keep the algorithms active.
 14. **Signature aggregation.** Post-quantum signatures currently lack practical noninteractive aggregation. A sufficiently mature hash-based succinct proof scheme could be introduced under a new `alg_id` if one emerges.
 15. **Privacy.** This paper leaves it entirely unaddressed.
+
+---
+
+*A ledger records decisions long after the circumstances that shaped them have changed. Its design should leave room for better knowledge, weaker assumptions and the passage of time.*
 
 ---
 
@@ -1237,7 +1243,7 @@ We recalculated all figures below with a script. The formulas are included for r
 
 **Papers and specifications**
 
-- Brassard, Høyer, Tapp, *Rime Cryptanalysis of Hash and Claw-Free Functions* (BHT)
+- Brassard, Høyer, Tapp, *Quantum Cryptanalysis of Hash and Claw-Free Functions* (BHT)
 - Bünz, Kiffer, Luu, Zamani, *FlyClient: Super-Light Clients for Cryptocurrencies*, ePrint 2019/226
 - Kiayias, Miller, Zindros, *Non-Interactive Proofs of Proof-of-Work*, ePrint 2017/963
 - Dryja, *Utreexo: A dynamic hash-based accumulator optimized for the Bitcoin UTXO set*, ePrint 2019/611
