@@ -18,7 +18,7 @@ export const setup = {
   terminals: [
     {
       title: 'Terminal 1 · Create a wallet and mine',
-      text: 'The node connects to the seed node and keeps its data in ./testnet-t0. Leave this terminal running.',
+      text: 'The node connects to the seed node and keeps its data in ./testnet-t0r1. Leave this terminal running.',
       commands: 'rime new a.wallet\nrime node --peer seed.rime.network:9333 --mine a.wallet --threads 2',
     },
     {

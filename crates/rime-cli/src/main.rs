@@ -50,7 +50,7 @@ wallet:
   rime sign <wallet> <index> <daily|backup|vault> <message> <signature-file>
   rime verify <address> <message> <signature-file> [--lattice-broken]
 
-node (joins the T0 testnet; data directory ./testnet-t0, override with RIME_DIR):
+node (joins the T0 testnet; data directory ./testnet-t0r1, override with RIME_DIR):
   rime node [--listen host:port] [--peer host:port]... [--mine <wallet>] [--threads N] [--fast] [--max-memory MiB]
                                               run a node (default: 0.0.0.0:9333)
   rime mine <wallet> [blocks]                  mine blocks offline

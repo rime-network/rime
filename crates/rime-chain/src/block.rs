@@ -90,11 +90,22 @@ impl Header {
     }
 }
 
+/// Most commitments a block may carry in its aux list.
+pub const MAX_AUX: usize = 16;
+
+/// Weight of an aux list with `entries` commitments (a count byte, then 50 bytes each), charged against block capacity.
+pub fn aux_weight(entries: usize) -> usize {
+    4 * (1 + 50 * entries)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub header: Header,
     /// The first transaction must be the coinbase.
     pub txs: Vec<SignedTx>,
+    /// Typed commitments behind `aux_root`, with nonzero types in strictly increasing order.
+    /// Unknown types are valid, so a soft fork can later require and check new commitments.
+    pub aux: Vec<(u16, H48)>,
 }
 
 impl Block {
@@ -102,6 +113,11 @@ impl Block {
         let mut o = self.header.encode();
         o.extend((self.txs.len() as u32).to_le_bytes());
         self.txs.iter().for_each(|t| o.extend(t.encode()));
+        o.push(self.aux.len() as u8);
+        for (t, c) in &self.aux {
+            o.extend(t.to_le_bytes());
+            o.extend(c);
+        }
         o
     }
 
@@ -110,7 +126,19 @@ impl Block {
         let header = Header::read(b)?;
         let n = u32::from_le_bytes(take(b)?);
         let txs = (0..n).map(|i| SignedTx::read(b, i == 0)).collect::<Result<_, _>>()?;
-        if b.is_empty() { Ok(Block { header, txs }) } else { Err(Error::Encoding) }
+        let [count] = take(b)?;
+        let aux: Vec<(u16, H48)> = (0..count).map(|_| Ok((u16::from_le_bytes(take(b)?), take(b)?))).collect::<Result<_, Error>>()?;
+        let ordered = aux.first().is_none_or(|a| a.0 > 0) && aux.windows(2).all(|w| w[0].0 < w[1].0);
+        if b.is_empty() && aux.len() <= MAX_AUX && ordered { Ok(Block { header, txs, aux }) } else { Err(Error::Encoding) }
+    }
+
+
+    /// Commits to the aux list: zero when empty, otherwise a Merkle root of typed leaves.
+    pub fn aux_root(&self) -> H48 {
+        if self.aux.is_empty() {
+            return [0; 48];
+        }
+        merkle(self.aux.iter().map(|(t, c)| h("RIME/aux/leaf", &[&t.to_le_bytes(), c])).collect())
     }
 
     /// (tx_root, witness_root)

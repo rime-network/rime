@@ -27,7 +27,7 @@ rime node --peer seed.rime.network:9333 --mine miner.wallet --threads 2
 
 Light mining uses about 256 MiB per thread. Add `--fast` to build a shared 2 GiB dataset on all cores for roughly 6× the speed. The node verifies blocks found in fast mode in light mode before acceptance.
 
-Leave the node running. In each new terminal, use the same directory and repeat the PATH export. Node data defaults to `./testnet-t0`. To override it, set the same `RIME_DIR` in every terminal before starting. Wallet paths are separate. Local commands find the running node through its data directory.
+Leave the node running. In each new terminal, use the same directory and repeat the PATH export. Node data defaults to `./testnet-t0r1`. To override it, set the same `RIME_DIR` in every terminal before starting. Wallet paths are separate. Local commands find the running node through its data directory.
 
 ## Check balances and send
 

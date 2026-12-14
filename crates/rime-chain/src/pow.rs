@@ -1,5 +1,6 @@
 //! Proof of work (8.2) with RandomX light mode, compact targets, and ASERT.
-//! Uses standard RandomX parameters until a set distinct from Monero's is chosen.
+//! Uses standard RandomX v1 parameters on purpose (RFC 0002): a variant would not stop rented hashrate
+//! and would forfeit existing audits. The chain-specific key already separates Rime from other chains.
 use rime_core::hash::H48;
 use randomx_rs::{RandomXCache, RandomXError, RandomXFlag, RandomXVM};
 

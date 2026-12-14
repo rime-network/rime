@@ -590,7 +590,7 @@ For Standard / ML-DSA-65, a 4 MWU limit would allow 652 transactions/block and 5
 
 | Field | Bytes | Description |
 |---|---|---|
-| version | 4 | |
+| version | 4 | Low byte is the header format (1); bits 8–31 signal soft-fork readiness (RFC 0002) |
 | height | 4 | Explicit height |
 | prev_id | 48 | |
 | time | 8 | Unix seconds, strictly above the median of the previous 11 blocks and at most local time + 240 s |
@@ -599,7 +599,7 @@ For Standard / ML-DSA-65, a 4 MWU limit would allow 652 transactions/block and 5
 | tx_root | 48 | Merkle root of txids |
 | witness_root | 48 | Merkle root of wtxids |
 | hist_root | 48 | MMR root of all previous headers, with cumulative work in nodes (for FlyClient) |
-| aux_root | 48 | Reserved, all zeros in T0. T1+ design uses a Merkle root of ordered (type, commitment) pairs for snapshots, compact filters and other commitments |
+| aux_root | 48 | Merkle root of the block's aux list of ordered (type, commitment) pairs, all zeros when empty (RFC 0002). Reserved for snapshots, compact filters and other commitments |
 | Total | **268** | |
 
 - `block_id = H("RIME/block", header)`.

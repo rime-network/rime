@@ -75,7 +75,7 @@ fn header_rules() {
         (Box::new(|b| b.header.time = DEVNET.genesis_time), "time"),
         (Box::new(|b| b.header.target -= 1), "target"),
         (Box::new(|b| b.header.hist_root[0] ^= 1), "hist_root"),
-        (Box::new(|b| b.header.aux_root[0] = 1), "aux_root"),
+        (Box::new(|b| b.header.version = 0x100), "version"),
     ] {
         assert_eq!(reject(&mut c, &[], f), BlockError::Header(name));
     }
@@ -84,6 +84,9 @@ fn header_rules() {
     assert_eq!(c.connect(b, NOW, None), Err(BlockError::Future));
     let mut b = c.template(open().root(), &[], NOW);
     b.header.tx_root[0] ^= 1;
+    assert_eq!(c.connect(b, NOW, None), Err(BlockError::Body));
+    let mut b = c.template(open().root(), &[], NOW);
+    b.header.aux_root[0] = 1;
     assert_eq!(c.connect(b, NOW, None), Err(BlockError::Body));
 }
 
@@ -255,4 +258,52 @@ mod fork {
         let hs: Vec<u32> = c.locator().iter().map(|id| c.height_of(id).unwrap()).collect();
         assert_eq!(hs, [40, 39, 38, 37, 36, 35, 34, 33, 32, 31, 29, 25, 17, 1, 0]);
     }
+}
+
+#[test]
+fn aux_commitments_and_version_signals() {
+    let mut c = Chain::new(DEVNET);
+    grow(&mut c, 1, &[]);
+    // Unknown commitment types and soft-fork signal bits are valid once committed in the header.
+    let mut b = c.template(open().root(), &[], NOW);
+    b.aux = vec![(7, [1; 48]), (9, [2; 48])];
+    b.header.aux_root = b.aux_root();
+    b.header.version = 1 | 1 << 8;
+    assert_ne!(b.header.aux_root, [0; 48]);
+    assert_eq!(Block::decode(&b.encode()).as_ref(), Ok(&b));
+    c.connect(b, NOW, None).unwrap();
+    // An aux list that does not match the header is a body error; another header format is invalid.
+    let mut b = c.template(open().root(), &[], NOW);
+    b.aux = vec![(1, [3; 48])];
+    assert_eq!(c.connect(b.clone(), NOW, None), Err(BlockError::Body));
+    b.aux.clear();
+    b.header.version = 2;
+    assert_eq!(c.connect(b, NOW, None), Err(BlockError::Header("version")));
+    // Zero, repeated, or unordered types do not decode.
+    for aux in [vec![(0, [0; 48])], vec![(2, [0; 48]), (2, [0; 48])], vec![(3, [0; 48]), (2, [0; 48])]] {
+        let mut b = c.template(open().root(), &[], NOW);
+        b.aux = aux;
+        assert!(Block::decode(&b.encode()).is_err());
+    }
+}
+
+#[test]
+fn rewinds_exactly_max_reorg_blocks() {
+    let mut c = Chain::new(DEVNET);
+    let mut now = DEVNET.genesis_time;
+    for _ in 0..MAX_REORG + 5 {
+        now += 120;
+        c.connect(c.template(open().root(), &[], now), now, None).unwrap();
+    }
+    let tip = c.tip().height;
+    assert!(c.can_rewind_to(tip - MAX_REORG) && !c.can_rewind_to(tip - MAX_REORG - 1));
+    for _ in 0..MAX_REORG {
+        assert!(c.disconnect().is_some());
+    }
+    assert_eq!(c.disconnect(), None);
+    // A short chain rewinds to genesis but not past it.
+    let mut c = Chain::new(DEVNET);
+    grow(&mut c, 3, &[]);
+    assert!(c.can_rewind_to(0));
+    assert!((0..3).all(|_| c.disconnect().is_some()) && c.disconnect().is_none());
 }

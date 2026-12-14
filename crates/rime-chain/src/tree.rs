@@ -81,7 +81,7 @@ impl Tree {
         // Contextual checks must wait until the side chain becomes active.
         // Verify PoW now so fabricated work cannot trigger a reorg.
         let hd = &b.header;
-        let rules = [(hd.height == ph + 1, "height"), (hd.target <= self.chain.params.limit.0, "target")];
+        let rules = [(hd.height == ph + 1, "height"), (hd.target <= self.chain.params.limit.0, "target"), (hd.version & 0xff == 1, "version")];
         if let Some((_, name)) = rules.iter().find(|r| !r.0) {
             self.mark_bad(id);
             return Err(BlockError::Header(name));
@@ -98,7 +98,7 @@ impl Tree {
             }
         }
         // Stored blocks must match their commitments, so a later failure condemns the id itself.
-        if b.roots() != (hd.tx_root, hd.witness_root) {
+        if b.roots() != (hd.tx_root, hd.witness_root) || b.aux_root() != hd.aux_root {
             return Err(BlockError::Body);
         }
         if b.txs.is_empty() {

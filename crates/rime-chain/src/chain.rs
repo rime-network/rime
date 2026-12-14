@@ -1,5 +1,5 @@
 //! Chain state, consensus rules, the UTXO set, and block production.
-use crate::block::{Block, Header, Mmr, SignedTx};
+use crate::block::{Block, Header, Mmr, SignedTx, aux_weight};
 use crate::pow::{Pow, Target, asert, key_height, pow_key};
 use crate::puzzle::{self, Entry, Phase, REVEAL_VCOST, RoundState, Rules};
 use rime_core::alg::LATTICE;
@@ -47,10 +47,10 @@ pub const DEVNET: Params = Params {
 /// The T0 public testnet: production puzzle rules and coinbase maturity, with a minimum
 /// difficulty of 256 hashes per block. It has no value and may be reset with a new genesis.
 pub const TESTNET: Params = Params {
-    name: "testnet-t0",
+    name: "testnet-t0r1",
     hrp: "trime",
     limit: Target(0x20_010000),
-    genesis_time: 1_797_120_000,
+    genesis_time: 1_797_224_400,
     maturity: 100,
     lattice_sunset: None,
     puzzle: puzzle::MAIN,
@@ -360,11 +360,12 @@ impl Chain {
             params, chain_id: params.chain_id(), headers: vec![], log, ids: vec![], index: HashMap::new(), works: vec![],
             utxo: HashMap::new(), mmr: Mmr::default(), undo: VecDeque::new(), rounds: HashMap::new(), roots: HashMap::new(),
         };
-        c.push(Block { header, txs: vec![] }, Undo::default());
+        c.push(Block { header, txs: vec![], aux: vec![] }, None);
         c
     }
 
-    fn push(&mut self, b: Block, undo: Undo) {
+    /// Genesis has no undo record: it cannot be disconnected.
+    fn push(&mut self, b: Block, undo: Option<Undo>) {
         let id = b.header.id();
         let work = Target(b.header.target).work();
         self.mmr.push(id, work);
@@ -373,7 +374,7 @@ impl Chain {
         self.ids.push(id);
         self.log.push(&b);
         self.headers.push(b.header);
-        self.undo.push_back(undo);
+        self.undo.extend(undo);
         if self.undo.len() > MAX_REORG as usize {
             self.undo.pop_front();
         }
@@ -381,13 +382,13 @@ impl Chain {
 
     /// Checks whether the chain can disconnect blocks down to `height`.
     pub fn can_rewind_to(&self, height: u32) -> bool {
-        self.tip().height - height < self.undo.len() as u32
+        self.tip().height - height <= self.undo.len() as u32
     }
 
     /// Disconnects the tip and restores the UTXO set. Returns `None` at genesis or past [`MAX_REORG`].
     pub fn disconnect(&mut self) -> Option<Block> {
         let height = self.tip().height;
-        if height == 0 || self.undo.len() < 2 {
+        if height == 0 || self.undo.is_empty() {
             return None;
         }
         let b = self.log.get(height).expect("the log holds every main chain block");
@@ -523,13 +524,13 @@ impl Chain {
     pub fn connect(&mut self, b: Block, now: u64, pow: Option<&mut Pow>) -> Result<(), BlockError> {
         let hd = &b.header;
         let rules = [
-            (hd.version == 1, "version"),
+            // The low byte is the header format; the other bits signal soft-fork readiness.
+            (hd.version & 0xff == 1, "version"),
             (hd.height == self.tip().height + 1, "height"),
             (hd.prev_id == self.tip_id(), "prev_id"),
             (hd.time > self.median_time(), "time"),
             (hd.target == self.next_target().0, "target"),
             (hd.hist_root == self.mmr.root(), "hist_root"),
-            (hd.aux_root == [0; 48], "aux_root"),
         ];
         if let Some((_, name)) = rules.iter().find(|r| !r.0) {
             return Err(BlockError::Header(name));
@@ -544,12 +545,12 @@ impl Chain {
             }
         }
         // Check the commitments first: every later failure is then a property of the block id.
-        if b.roots() != (hd.tx_root, hd.witness_root) {
+        if b.roots() != (hd.tx_root, hd.witness_root) || b.aux_root() != hd.aux_root {
             return Err(BlockError::Body);
         }
         let (cb, txs) = b.txs.split_first().ok_or(BlockError::Coinbase)?;
         let mut v = self.view();
-        v.weight = cb.weight();
+        v.weight = cb.weight() + aux_weight(b.aux.len());
         if v.weight > MAX_WEIGHT {
             return Err(BlockError::TooBig);
         }
@@ -620,7 +621,7 @@ impl Chain {
                 self.utxo.insert(o, c);
             }
         }
-        self.push(b, undo);
+        self.push(b, Some(undo));
         Ok(())
     }
 
@@ -710,7 +711,7 @@ impl Chain {
         let prizes = self.settlement(height).map(|s| s.1).unwrap_or_default();
         let mut cb = coinbase(height, 0, payout);
         cb.tx.outputs.extend(&prizes);
-        v.weight = cb.weight();
+        v.weight = cb.weight() + aux_weight(0);
         // Retry skipped transactions until nothing more fits, so a child listed before its parent is kept.
         let (mut txs, mut rest): (Vec<SignedTx>, Vec<&SignedTx>) = (vec![], pending.iter().collect());
         loop {
@@ -726,7 +727,7 @@ impl Chain {
             version: 1, height, prev_id: self.tip_id(), time: now.max(self.median_time() + 1), target: self.next_target().0,
             nonce: 0, tx_root: [0; 48], witness_root: [0; 48], hist_root: self.mmr.root(), aux_root: [0; 48],
         };
-        let mut b = Block { header, txs };
+        let mut b = Block { header, txs, aux: vec![] };
         (b.header.tx_root, b.header.witness_root) = b.roots();
         b
     }
