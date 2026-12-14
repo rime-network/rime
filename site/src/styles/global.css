@@ -108,3 +108,10 @@ tr:last-child td { border: none; }
   .header nav { display: grid; grid-template-columns: repeat(3, auto); gap: 0 5vw; }
   .header nav a { min-height: 44px; }
 }
+
+/* Live network figures */
+.live { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin: 20px 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
+/* Each cell draws its right and bottom rule; the container clips the outermost ones. */
+.live div { padding: 14px 16px; margin: 0 -1px -1px 0; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.live dt { color: var(--muted); font-size: .85rem; }
+.live dd { margin: 4px 0 0; font: .95rem/1.4 var(--mono); overflow-wrap: anywhere; }

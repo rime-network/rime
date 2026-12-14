@@ -77,6 +77,12 @@ rime faucet miner.wallet --listen 127.0.0.1:8335 --amount 10
 
 Open the dashboard’s printed link to check status or pause and resume mining. Keep its access token private. The faucet at `http://127.0.0.1:8335` pays 10 RIME per claim from the funded Vault wallet.
 
+## More
+
+- [FAQ](docs/faq.md) and [known issues](docs/known-issues.md)
+- [Security policy](SECURITY.md) and [code of conduct](CODE_OF_CONDUCT.md)
+- [Whitepaper](docs/whitepaper.md), [RFC 0001](docs/rfc/0001-public-testnet.md) (public testnet), [RFC 0002](docs/rfc/0002-t1-consensus.md) (consensus before T1)
+
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.

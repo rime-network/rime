@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom'
 import Header from '../components/Header'
 import ArrowLink from '../components/ArrowLink'
 import Genesis from '../components/Genesis'
+import NetworkStatus from '../components/NetworkStatus'
 import { tagline, principle, mining, machine, status } from '../content/home'
 import '../styles/home.css'
 
@@ -80,6 +81,7 @@ export default function Home() {
           <div>
             <h2>{status.title}</h2>
             <p>{status.text}</p>
+            <NetworkStatus />
             <p>{status.note}</p>
             <ArrowLink to={status.to}>{status.link}</ArrowLink>
           </div>

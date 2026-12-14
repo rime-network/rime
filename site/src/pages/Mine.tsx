@@ -1,6 +1,7 @@
 import PageIntro from '../components/PageIntro'
 import Commands from '../components/Commands'
 import ArrowLink from '../components/ArrowLink'
+import NetworkStatus from '../components/NetworkStatus'
 import { overview, equipment, setup } from '../content/mine'
 import { warning } from '../content/shared'
 import '../styles/guides.css'
@@ -9,6 +10,10 @@ export default function Mine() {
   return (
     <article className="container document">
       <PageIntro {...overview} />
+      <section>
+        <h2>Network now</h2>
+        <NetworkStatus />
+      </section>
       <section>
         <h2>Hardware and memory</h2>
         {equipment.map(text => <p key={text}>{text}</p>)}

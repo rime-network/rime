@@ -40,6 +40,7 @@ use wallet::{Exposure, Wallet};
 
 const USAGE: &str = "usage:
   rime demo                                    try recovery after an ML-DSA break (about a minute)
+  rime version                                 show the version and network
 
 wallet:
   rime new <wallet>                            create a wallet and show its 24-word recovery phrase
@@ -107,6 +108,10 @@ fn main() -> ExitCode {
         ["status"] => status(false),
         ["check"] => status(true),
         ["demo"] => demo(),
+        ["version" | "--version"] => {
+            println!("rime {} ({})", env!("CARGO_PKG_VERSION"), NET.name);
+            Ok(())
+        }
         ["node", ref rest @ ..] => node_cmd(rest),
         ["puzzle", ref rest @ ..] => puzzle::run(rest),
         ["faucet", ref rest @ ..] => faucet::run(rest),
