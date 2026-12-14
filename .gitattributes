@@ -1,0 +1,3 @@
+# Consensus vectors and embedded word lists are compared byte for byte; keep LF on every platform.
+vectors/** text eol=lf
+crates/rime-cli/src/words.txt text eol=lf

@@ -93,6 +93,6 @@ fn consensus_vectors_are_current() {
     if std::env::var_os("RIME_REGEN_VECTORS").is_some() {
         std::fs::write(&path, &fresh).unwrap();
     }
-    let stored = std::fs::read_to_string(&path).unwrap_or_default();
+    let stored = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
     assert!(stored == fresh, "consensus output differs from {}; review and regenerate (see the module docs)", path.display());
 }
