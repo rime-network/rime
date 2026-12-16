@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/rime-core", "crates/rime-chain", "crates/rime-cli"]
-exclude = ["bench", "desktop/src-tauri"]
+exclude = ["bench"]
 
 [workspace.package]
 version = "0.3.2"

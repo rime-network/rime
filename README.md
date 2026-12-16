@@ -12,7 +12,7 @@ On Linux or macOS, install the latest prebuilt release (checksums are verified):
 curl -sSf https://rime.network/install.sh | sh
 ```
 
-On Windows, or to inspect the archives yourself, download from [Releases](https://github.com/shimotsuki-ren/rime/releases). To build from source instead, follow the next section.
+On Windows, or to inspect the archives yourself, download from [Releases](https://github.com/rime-network/rime/releases). To build from source instead, follow the next section.
 
 ## Build and mine
 
@@ -68,7 +68,7 @@ Use the round number from `jobs` with `rime puzzle leaderboard <round>` and, aft
 
 ## Desktop app, local wallet, and faucet
 
-A native cross-platform desktop client (Tauri v2 for macOS, Windows, and Linux) lives in [desktop/](desktop/README.md). It embeds the Rust wallet and node over IPC with no local HTTP port.
+A native cross-platform desktop client (Tauri v2 for macOS, Windows, and Linux) lives in [rime-network/rime-wallet](https://github.com/rime-network/rime-wallet). It embeds the Rust wallet and node over IPC with no local HTTP port.
 
 From the CLI, you can also open the local web wallet and node console (binds to loopback only and opens your default browser on macOS, Linux, and Windows; pass `--no-open` on headless machines):
 

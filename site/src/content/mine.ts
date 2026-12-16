@@ -12,7 +12,7 @@ export const equipment = [
 export const setup = {
   title: 'Join the T0 testnet',
   intro: 'On Linux or macOS, the first line installs a prebuilt release and verifies its checksum. On Windows, download the zip from GitHub Releases. To build from source instead, use Rust 1.89 or later with CMake.',
-  build: 'curl -sSf https://rime.network/install.sh | sh\n\n# or build from source\ngit clone https://github.com/shimotsuki-ren/rime.git && cd rime\ncargo build --release',
+  build: 'curl -sSf https://rime.network/install.sh | sh\n\n# or build from source\ngit clone https://github.com/rime-network/rime.git && cd rime\ncargo build --release',
   path: 'The commands below assume rime is on your PATH. You can also replace rime with ./target/release/rime in each command.',
   terminals: [
     {

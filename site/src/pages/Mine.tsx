@@ -23,7 +23,7 @@ export default function Mine() {
         <h2>{setup.title}</h2>
         <aside className="notice">
           <h3>{notice.title}</h3>
-          <p>{notice.text} <a href="https://github.com/shimotsuki-ren/rime/blob/main/docs/known-issues.md">Known issues</a></p>
+          <p>{notice.text} <a href="https://github.com/rime-network/rime/blob/main/docs/known-issues.md">Known issues</a></p>
         </aside>
         <p>{setup.intro}</p>
         <Commands code={setup.build} />
@@ -40,7 +40,7 @@ export default function Mine() {
         <h2>Desktop wallet</h2>
         <p>
           Prefer a graphical client? Download <strong>Rime Wallet</strong> for macOS, Windows, or Linux from{' '}
-          <a href="https://github.com/shimotsuki-ren/rime/releases">GitHub Releases</a>. It keeps keys locally in native Rust over IPC, supports 24-word recovery phrases and Vault transfers, and can sync and mine directly inside the app.
+          <a href="https://github.com/rime-network/rime-wallet/releases">rime-wallet Releases</a>. It keeps keys locally in native Rust over IPC, supports 24-word recovery phrases and Vault transfers, and can sync and mine directly inside the app.
         </p>
         <p>
           From the terminal, run <code>rime wallet</code> (or <code>rime dashboard</code>) to open the local loopback wallet and mining console in your browser.

@@ -4,7 +4,7 @@
 # Set RIME_VERSION to pin a release and RIME_INSTALL_DIR to choose where rime goes (default ~/.local/bin).
 set -eu
 
-repo=shimotsuki-ren/rime
+repo=rime-network/rime
 dir=${RIME_INSTALL_DIR:-$HOME/.local/bin}
 
 fail() { echo "install.sh: $*" >&2; exit 1; }
