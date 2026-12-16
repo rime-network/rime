@@ -1,6 +1,6 @@
 # Security policy
 
-Rime is experimental and unaudited. Test coins have no value, and the testnet may be reset at any time. Do not import seeds or keys that protect real funds.
+This codebase is unaudited. Test coins have no value, and the testnet may be reset at any time. Do not import seeds or keys that protect real funds.
 
 ## Reporting a vulnerability
 
@@ -20,6 +20,6 @@ The maintainer is a single pseudonymous volunteer. Expect an acknowledgement wit
 
 ## Scope
 
-In scope: everything in this repository, including the node, wallet, faucet, dashboard, site, and specifications. Already known limitations are listed in [docs/known-issues.md](docs/known-issues.md); reports that show they are worse than described are still useful.
+In scope: everything under the `rime-network` organization, including the node, CLI wallet, desktop wallet (`rime-wallet`), faucet, and specifications. Already known limitations are listed in [docs/known-issues.md](docs/known-issues.md); reports that show they are worse than described are still useful.
 
 Out of scope: rented hashpower attacks on the testnet (a small chain cannot prevent them), social engineering, and issues in third-party services such as GitHub or the domain registrar.
