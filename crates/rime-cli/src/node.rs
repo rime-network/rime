@@ -583,6 +583,40 @@ impl Node {
                 println!("mining {}", if on { "resumed" } else { "paused" });
                 Msg::Done(String::new())
             }
+            Msg::GetBlockRange { from, count } => {
+                let c = &self.store.tree.chain;
+                let limit = (count as usize).min(32);
+                let (mut out, mut bytes) = (Vec::with_capacity(limit), 0usize);
+                for h in from..=c.tip().height {
+                    if out.len() >= limit {
+                        break;
+                    }
+                    let Some(b) = c.block(h) else { break };
+                    let sz = b.encode().len();
+                    if !out.is_empty() && bytes + sz > BATCH_BYTES {
+                        break;
+                    }
+                    bytes += sz;
+                    out.push(b);
+                }
+                Msg::Blocks(out)
+            }
+            Msg::GetTx(id) => {
+                if let Some(t) = self.store.pending.iter().find(|t| t.tx.txid() == id) {
+                    return Msg::TxFound { height: None, tx: Some(t.clone()) };
+                }
+                let c = &self.store.tree.chain;
+                let tip = c.tip().height;
+                let floor = tip.saturating_sub(2_000);
+                for h in (floor..=tip).rev() {
+                    if let Some(b) = c.block(h)
+                        && let Some(t) = b.txs.into_iter().find(|t| t.tx.txid() == id)
+                    {
+                        return Msg::TxFound { height: Some(h), tx: Some(t) };
+                    }
+                }
+                Msg::TxFound { height: None, tx: None }
+            }
             _ => Msg::Done("unsupported request".into()),
         }
     }

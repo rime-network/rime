@@ -72,6 +72,12 @@ pub enum Msg {
     Puzzle(PuzzleInfo),
     /// Pauses or resumes local mining.
     SetMining(bool),
+    /// Fetches up to `count` main-chain blocks starting at `from` (local RPC only).
+    GetBlockRange { from: u32, count: u16 },
+    /// Looks up a transaction by ID in mempool or recent main-chain blocks (local RPC only).
+    GetTx(H48),
+    /// Response to `GetTx`. `height` is `None` for mempool transactions.
+    TxFound { height: Option<u32>, tx: Option<SignedTx> },
 }
 
 /// One puzzle round as seen from the current tip.
@@ -223,6 +229,20 @@ impl Msg {
             Msg::Schedule(t) => w.u8(13).bytes(&t.encode()),
             Msg::GetPuzzle(r) => w.u8(14).u32(*r),
             Msg::SetMining(on) => w.u8(16).u8(*on as u8),
+            Msg::GetBlockRange { from, count } => w.u8(17).u32(*from).u16(*count),
+            Msg::GetTx(id) => w.u8(18).bytes(id),
+            Msg::TxFound { height, tx } => {
+                w.u8(19);
+                match height {
+                    Some(h) => w.u8(1).u32(*h),
+                    None => w.u8(0),
+                };
+                match tx {
+                    Some(t) => w.u8(1).u8(t.witnesses.is_empty() as u8).bytes(&t.encode()),
+                    None => w.u8(0),
+                };
+                &mut w
+            }
             Msg::Puzzle(p) => {
                 w.u8(15).u32(p.height).u32(p.round).u64(p.pool).u32(p.commits);
                 match &p.seed {
@@ -287,6 +307,18 @@ impl Msg {
             13 => Msg::Schedule(SignedTx::read(b, false)?),
             14 => Msg::GetPuzzle(u32_(b)?),
             16 => Msg::SetMining(bool_(b)?),
+            17 => Msg::GetBlockRange { from: u32_(b)?, count: u16_(b)? },
+            18 => Msg::GetTx(take(b)?),
+            19 => {
+                let height = if bool_(b)? { Some(u32_(b)?) } else { None };
+                let tx = if bool_(b)? {
+                    let cb = bool_(b)?;
+                    Some(SignedTx::read(b, cb)?)
+                } else {
+                    None
+                };
+                Msg::TxFound { height, tx }
+            }
             15 => Msg::Puzzle(PuzzleInfo {
                 height: u32_(b)?, round: u32_(b)?, pool: u64_(b)?, commits: u32_(b)?,
                 seed: if bool_(b)? { Some(take(b)?) } else { None },

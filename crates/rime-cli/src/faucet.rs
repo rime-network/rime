@@ -122,8 +122,156 @@ pub fn run(args: &[&str]) -> Res {
             Ok(j) => Response::json(200, j),
             Err(_) => Response::error(503, "node did not respond"),
         }),
+        ("GET", "/api/blocks") => explorer_blocks(r),
+        ("GET", "/api/block") => explorer_block(r),
+        ("GET", "/api/tx") => explorer_tx(r),
+        ("GET", "/api/address") => explorer_address(r),
         _ => Response::error(404, "not found"),
     })
+}
+
+fn hex_h48(id: &H48) -> String {
+    id.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex_h48(s: &str) -> Option<H48> {
+    if s.len() != 96 || !s.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 48];
+    for i in 0..48 {
+        out[i] = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn block_summary_json(b: &rime_chain::block::Block) -> String {
+    let hd = &b.header;
+    let id = hex_h48(&hd.id());
+    let weight: usize = b.txs.iter().map(|t| t.weight()).sum::<usize>() + rime_chain::block::aux_weight(b.aux.len());
+    let reward: u64 = b.txs.first().map(|cb| cb.tx.outputs.iter().map(|o| o.value).sum()).unwrap_or(0);
+    format!(
+        "{{\"height\":{},\"id\":\"{id}\",\"time\":{},\"txs\":{},\"weight\":{weight},\"reward\":{reward},\"target\":{},\"aux\":{}}}",
+        hd.height, hd.time, b.txs.len(), hd.target, b.aux.len()
+    )
+}
+
+fn tx_json(t: &rime_chain::block::SignedTx, coinbase: bool) -> String {
+    let txid = hex_h48(&t.tx.txid());
+    let total_out: u64 = t.tx.outputs.iter().map(|o| o.value).sum();
+    let outs: Vec<String> = t
+        .tx
+        .outputs
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let a = address::encode(NET.hrp, o.policy_version, &o.policy_root);
+            format!("{{\"vout\":{i},\"value\":{},\"address\":\"{a}\"}}", o.value)
+        })
+        .collect();
+    format!(
+        "{{\"txid\":\"{txid}\",\"coinbase\":{coinbase},\"inputs\":{},\"outputs\":[{}],\"total_out\":{total_out},\"fee\":{},\"weight\":{},\"aux\":{}}}",
+        t.tx.inputs.len(),
+        outs.join(","),
+        t.tx.fee,
+        t.weight(),
+        t.tx.aux.len()
+    )
+}
+
+fn explorer_blocks(r: &Request) -> Response {
+    let Some(n) = running_node() else { return Response::error(503, "node is not running") };
+    let Ok(Msg::Status(s)) = node::call(n, &Msg::GetStatus) else {
+        return Response::error(503, "node did not respond");
+    };
+    let limit = r.fields.get("limit").and_then(|v| v.parse::<u32>().ok()).unwrap_or(15).clamp(1, 30);
+    let end = r.fields.get("before").and_then(|v| v.parse::<u32>().ok()).map(|b| b.min(s.height)).unwrap_or(s.height);
+    let start = end.saturating_sub(limit.saturating_sub(1));
+    let count = (end - start + 1) as u16;
+    match node::call(n, &Msg::GetBlockRange { from: start, count }) {
+        Ok(Msg::Blocks(mut blocks)) => {
+            blocks.reverse();
+            let items: Vec<String> = blocks.iter().map(block_summary_json).collect();
+            Response::json(200, format!("{{\"height\":{},\"blocks\":[{}]}}", s.height, items.join(",")))
+        }
+        _ => Response::error(503, "node did not respond"),
+    }
+}
+
+fn explorer_block(r: &Request) -> Response {
+    let Some(n) = running_node() else { return Response::error(503, "node is not running") };
+    let Some(h) = r.fields.get("height").and_then(|v| v.parse::<u32>().ok()) else {
+        return Response::error(400, "specify a valid block height");
+    };
+    match node::call(n, &Msg::GetBlockRange { from: h, count: 1 }) {
+        Ok(Msg::Blocks(blocks)) => {
+            let Some(b) = blocks.first() else { return Response::error(404, "block not found") };
+            let hd = &b.header;
+            let txs: Vec<String> = b.txs.iter().enumerate().map(|(i, t)| tx_json(t, i == 0)).collect();
+            let aux: Vec<String> = b.aux.iter().map(|(t, c)| format!("{{\"type\":{t},\"commitment\":\"{}\"}}", hex_h48(c))).collect();
+            Response::json(
+                200,
+                format!(
+                    "{{\"height\":{},\"id\":\"{}\",\"version\":{},\"prev_id\":\"{}\",\"time\":{},\"target\":{},\"nonce\":{},\"tx_root\":\"{}\",\"witness_root\":\"{}\",\"hist_root\":\"{}\",\"aux_root\":\"{}\",\"aux\":[{}],\"txs\":[{}]}}",
+                    hd.height, hex_h48(&hd.id()), hd.version, hex_h48(&hd.prev_id), hd.time, hd.target, hd.nonce,
+                    hex_h48(&hd.tx_root), hex_h48(&hd.witness_root), hex_h48(&hd.hist_root), hex_h48(&hd.aux_root),
+                    aux.join(","), txs.join(",")
+                ),
+            )
+        }
+        _ => Response::error(503, "node did not respond"),
+    }
+}
+
+fn explorer_tx(r: &Request) -> Response {
+    let Some(n) = running_node() else { return Response::error(503, "node is not running") };
+    let Some(id) = r.fields.get("id").and_then(|v| unhex_h48(v.trim())) else {
+        return Response::error(400, "enter a 96-character hex transaction id");
+    };
+    match node::call(n, &Msg::GetTx(id)) {
+        Ok(Msg::TxFound { height, tx: Some(t) }) => {
+            let h_json = height.map_or("null".to_string(), |h| h.to_string());
+            let cb = t.witnesses.is_empty();
+            Response::json(200, format!("{{\"height\":{h_json},\"tx\":{}}}", tx_json(&t, cb)))
+        }
+        Ok(Msg::TxFound { tx: None, .. }) => Response::error(404, "transaction not found in mempool or recent blocks"),
+        _ => Response::error(503, "node did not respond"),
+    }
+}
+
+fn explorer_address(r: &Request) -> Response {
+    let Some(n) = running_node() else { return Response::error(503, "node is not running") };
+    let addr_str = r.fields.get("addr").map(|s| s.trim()).unwrap_or("");
+    let Some((POLICY_V0, root)) = address::decode(NET.hrp, addr_str) else {
+        return Response::error(400, &format!("enter a valid {} address", NET.name));
+    };
+    match node::fetch(&[root], |m| node::call(n, &m)) {
+        Ok(infos) => {
+            let info = infos.into_iter().next().unwrap_or_default();
+            let available: u64 = info.coins.iter().map(|c| c.1.value).sum();
+            let utxos: Vec<String> = info
+                .coins
+                .iter()
+                .take(100)
+                .map(|((txid, vout), out, h)| {
+                    format!("{{\"txid\":\"{}\",\"vout\":{vout},\"value\":{},\"height\":{h}}}", hex_h48(txid), out.value)
+                })
+                .collect();
+            Response::json(
+                200,
+                format!(
+                    "{{\"address\":\"{}\",\"available\":{available},\"immature\":{},\"used\":{},\"exposed\":{},\"utxo_count\":{},\"utxos\":[{}]}}",
+                    crate::http::escape(addr_str),
+                    info.immature,
+                    info.used,
+                    info.exposed,
+                    info.coins.len(),
+                    utxos.join(",")
+                ),
+            )
+        }
+        Err(_) => Response::error(503, "node did not respond"),
+    }
 }
 
 fn rate_key(ip: IpAddr) -> IpAddr {
