@@ -37,8 +37,14 @@ export default function Mine() {
         ))}
       </section>
       <section>
-        <h2>Mining client</h2>
-        <p>Run rime dashboard alongside the node to check its status and pause or resume mining.</p>
+        <h2>Desktop wallet</h2>
+        <p>
+          Prefer a graphical client? Download <strong>Rime Wallet</strong> for macOS, Windows, or Linux from{' '}
+          <a href="https://github.com/shimotsuki-ren/rime/releases">GitHub Releases</a>. It keeps keys locally in native Rust over IPC, supports 24-word recovery phrases and Vault transfers, and can sync and mine directly inside the app.
+        </p>
+        <p>
+          From the terminal, run <code>rime wallet</code> (or <code>rime dashboard</code>) to open the local loopback wallet and mining console in your browser.
+        </p>
         <ArrowLink to="/roadmap">View the roadmap</ArrowLink>
       </section>
     </article>
