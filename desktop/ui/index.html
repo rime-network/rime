@@ -57,7 +57,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:16px;fl
 .balances{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;margin-bottom:18px}
 .bal-card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:20px}
 .bal-card.primary{border-color:rgba(156,194,255,.35);background:linear-gradient(180deg,rgba(156,194,255,.06),var(--surface) 60%)}
-.bal-label{font:12px var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--muted);display:flex;justify-content:space-between;align-items:center}
+.bal-label{font:12px var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--muted);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.bal-label span:last-child{white-space:nowrap;opacity:.85}
 .bal-amount{font:600 28px/1.2 var(--mono);font-variant-numeric:tabular-nums;margin:10px 0 4px;color:var(--fg)}
 .bal-card.primary .bal-amount{color:var(--accent)}
 .bal-sub{font:12px var(--mono);color:var(--muted)}
@@ -82,6 +83,8 @@ textarea{min-height:84px;resize:vertical;line-height:1.5}
 .inline-check{display:inline-flex;align-items:center;gap:8px;margin:0;color:var(--fg);font-size:13px;cursor:pointer}
 .inline-check input{width:auto;margin:0}
 
+button:focus{outline:none}
+button:focus-visible,a:focus-visible{outline:2px solid rgba(156,194,255,.6);outline-offset:2px}
 button.btn{
   display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 16px;
   background:var(--accent);color:#000;border:0;border-radius:8px;font:600 14px var(--sans);cursor:pointer;
@@ -90,7 +93,7 @@ button.btn{
 button.btn:hover:not(:disabled){background:var(--accent-hover)}
 button.btn:disabled{opacity:.45;cursor:default}
 button.btn.secondary{background:transparent;color:var(--fg);border:1px solid var(--line-strong);font-weight:500}
-button.btn.secondary:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
+button.btn.secondary:hover:not(:disabled){background:var(--accent-dim);border-color:var(--accent);color:var(--accent)}
 
 .notice{border-radius:8px;padding:12px 14px;font-size:13px;margin:14px 0;border:1px solid var(--line);background:var(--surface-2)}
 .notice.warn{border-color:rgba(245,194,107,.35);color:var(--warn);background:rgba(245,194,107,.06)}
@@ -206,12 +209,12 @@ th{color:var(--muted);font-weight:500;font-size:11px;text-transform:uppercase;le
     <div id="stateUnlocked" class="hide">
       <div class="balances">
         <div class="bal-card primary">
-          <div class="bal-label"><span>Vault · Dual signature</span><span>ML-DSA + SLH-DSA</span></div>
+          <div class="bal-label"><span>Vault</span><span>ML-DSA + SLH-DSA</span></div>
           <div class="bal-amount" id="vaultAvail">0 RIME</div>
           <div class="bal-sub" id="vaultSub">Immature: 0 RIME · 0 coins</div>
         </div>
         <div class="bal-card">
-          <div class="bal-label"><span>Standard · Daily / Backup</span><span>ML-DSA or SLH-DSA</span></div>
+          <div class="bal-label"><span>Standard</span><span>ML-DSA / SLH-DSA</span></div>
           <div class="bal-amount" id="stdAvail">0 RIME</div>
           <div class="bal-sub" id="stdSub">Immature: 0 RIME · 0 coins</div>
         </div>
@@ -551,9 +554,13 @@ function renderNode(s){
   if(!s.running){
     $('nodeSub').textContent='No running node detected for this data directory.';
     grid.replaceChildren();
+    grid.classList.add('hide');
+    btn.classList.add('hide');
     btn.disabled=true;
     return;
   }
+  grid.classList.remove('hide');
+  btn.classList.remove('hide');
   const now=performance.now();
   let rate='-';
   if(lastHashes&&s.hashes>=lastHashes.h){
@@ -628,6 +635,7 @@ $('createForm').addEventListener('submit',async e=>{
     const res=await invoke('wallet_create',{passphrase:$('createPass').value,confirm:$('createConfirm').value});
     createdPhrase=res.phrase;
     renderWords($('createdWords'),res.phrase);
+    $('stateMissing').classList.add('hide');
     $('createdBanner').classList.remove('hide');
     $('createPass').value='';$('createConfirm').value='';
     setErr('');
