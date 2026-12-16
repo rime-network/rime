@@ -149,7 +149,7 @@ impl Block {
 }
 
 /// Pads to a power of two with `RIME/empty`. The root commits to the leaf count to disambiguate depth.
-fn merkle(mut row: Vec<H48>) -> H48 {
+pub(crate) fn merkle(mut row: Vec<H48>) -> H48 {
     let n = row.len() as u32;
     row.resize(row.len().next_power_of_two(), h("RIME/empty", &[]));
     while row.len() > 1 {

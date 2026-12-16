@@ -307,3 +307,82 @@ fn rewinds_exactly_max_reorg_blocks() {
     assert!(c.can_rewind_to(0));
     assert!((0..3).all(|_| c.disconnect().is_some()) && c.disconnect().is_none());
 }
+
+#[test]
+fn soft_fork_activation_signals_locks_in_and_sunsets_lattice() {
+    use rime_chain::activation::{Deployment, Rule, State};
+
+    let d = Deployment { rule: Rule::LatticeSunset, bit: 8, activation_height: 20, window: 5, threshold: 5 };
+    let mut c = Chain::new(DEVNET);
+    c.set_deployments(vec![d]);
+    let mut now = DEVNET.genesis_time;
+    for h in 1..=20 {
+        now += 120;
+        let b = c.template(open().root(), &[], now);
+        let expected_version = if (5..10).contains(&h) { 1 | (1 << 8) } else { 1 };
+        assert_eq!(b.header.version, expected_version, "height {h}");
+        c.connect(b, now, None).unwrap();
+    }
+    assert_eq!(c.deployment_state(&d, 4), State::Defined);
+    assert_eq!(c.deployment_state(&d, 5), State::Started);
+    assert_eq!(c.deployment_state(&d, 10), State::LockedIn);
+    assert_eq!(c.deployment_state(&d, 19), State::LockedIn);
+    assert_eq!(c.deployment_state(&d, 20), State::Active);
+    assert!(c.sunset(19).is_empty());
+    assert!(!c.sunset(20).is_empty());
+}
+
+#[test]
+fn state_snapshot_commitment_required_only_at_publication_heights() {
+    use rime_chain::activation::{Deployment, Rule};
+    use rime_chain::chain::SNAPSHOT_AUX_TYPE;
+
+    let d = Deployment { rule: Rule::StateSnapshot, bit: 9, activation_height: 20, window: 5, threshold: 5 };
+    let mut c = Chain::new(DEVNET);
+    c.set_deployments(vec![d]);
+    c.set_snapshot_schedule(10, 2);
+    let mut now = DEVNET.genesis_time;
+    let mut snap_20 = [0; 48];
+    for h in 1..=20 {
+        now += 120;
+        let b = c.template(open().root(), &[], now);
+        c.connect(b, now, None).unwrap();
+        if h == 20 {
+            snap_20 = c.snapshot_commitment();
+        }
+    }
+
+    // Height 21 is active but not a publication height: aux type 1 must be rejected.
+    now += 120;
+    let mut bad_non_pub = c.template(open().root(), &[], now);
+    bad_non_pub.aux = vec![(SNAPSHOT_AUX_TYPE, snap_20)];
+    bad_non_pub.header.aux_root = bad_non_pub.aux_root();
+    assert_eq!(c.connect(bad_non_pub, now, None), Err(BlockError::Header("snapshot")));
+    let b21 = c.template(open().root(), &[], now);
+    assert!(b21.aux.is_empty());
+    c.connect(b21, now, None).unwrap();
+
+    // Height 22 publishes the snapshot from height 20 (20 + lag 2).
+    now += 120;
+    let b22 = c.template(open().root(), &[], now);
+    assert_eq!(b22.aux, vec![(SNAPSHOT_AUX_TYPE, snap_20)]);
+
+    // Missing commitment is rejected.
+    let mut missing = b22.clone();
+    missing.aux.clear();
+    missing.header.aux_root = missing.aux_root();
+    assert_eq!(c.connect(missing, now, None), Err(BlockError::Header("snapshot")));
+
+    // Wrong commitment is rejected.
+    let mut wrong = b22.clone();
+    wrong.aux = vec![(SNAPSHOT_AUX_TYPE, [0xaa; 48])];
+    wrong.header.aux_root = wrong.aux_root();
+    assert_eq!(c.connect(wrong, now, None), Err(BlockError::Header("snapshot")));
+
+    // Valid publication connects cleanly and survives disconnect/reconnect.
+    c.connect(b22.clone(), now, None).unwrap();
+    let digest = c.state_digest();
+    assert_eq!(c.disconnect(), Some(b22.clone()));
+    c.connect(b22, now, None).unwrap();
+    assert_eq!(c.state_digest(), digest);
+}

@@ -1,5 +1,6 @@
 //! Chain state, consensus rules, the UTXO set, and block production.
-use crate::block::{Block, Header, Mmr, SignedTx, aux_weight};
+use crate::activation::{self, Deployment, Rule};
+use crate::block::{Block, Header, Mmr, SignedTx, aux_weight, merkle};
 use crate::pow::{Pow, Target, asert, key_height, pow_key};
 use crate::puzzle::{self, Entry, Phase, REVEAL_VCOST, RoundState, Rules};
 use rime_core::alg::LATTICE;
@@ -16,6 +17,14 @@ pub const MAX_FUTURE: u64 = 240;
 /// Deepest reorganization a node performs: undo data is kept for this many blocks (about two weeks),
 /// matching the recent-block window of a pruned node.
 pub const MAX_REORG: u32 = 10_080;
+/// Block aux entry type for state snapshot commitments (RFC 0002, item 6).
+pub const SNAPSHOT_AUX_TYPE: u16 = 1;
+/// Snapshot cadence in blocks (every 5,040 blocks, ~7 days).
+pub const SNAPSHOT_PERIOD: u32 = 5_040;
+/// Lag in blocks between snapshot height `s` and its publication block `s + 720`.
+pub const SNAPSHOT_LAG: u32 = 720;
+/// Chunk size (1 MiB) for hashing the sorted UTXO stream into root `U`.
+pub const SNAPSHOT_CHUNK: usize = 1 << 20;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Params {
@@ -144,6 +153,8 @@ struct Undo {
     settled: Option<(u32, RoundState)>,
     /// Address index changes: each output's root (`false`) and each spent coin's root (`true`).
     roots: Vec<(H48, bool)>,
+    /// Snapshot height recorded when this block connected, removed on disconnect.
+    snapshot: Option<u32>,
 }
 
 /// Storage for main chain block bodies, indexed by height. [`Chain::new`] keeps them in memory;
@@ -190,6 +201,13 @@ pub struct Chain {
     rounds: HashMap<u32, RoundState>,
     /// For each address: outputs it received and coins it spent, on the main chain.
     roots: HashMap<H48, (u32, u32)>,
+    /// Active soft-fork deployments (RFC 0002, item 5).
+    deployments: Vec<Deployment>,
+    /// Snapshot cadence and publication lag (defaults to `SNAPSHOT_PERIOD` / `SNAPSHOT_LAG`).
+    snapshot_period: u32,
+    snapshot_lag: u32,
+    /// Cached state snapshot commitments keyed by snapshot height `s`.
+    snapshots: HashMap<u32, H48>,
 }
 
 /// Stages UTXO changes until the entire block passes validation.
@@ -359,6 +377,7 @@ impl Chain {
         let mut c = Chain {
             params, chain_id: params.chain_id(), headers: vec![], log, ids: vec![], index: HashMap::new(), works: vec![],
             utxo: HashMap::new(), mmr: Mmr::default(), undo: VecDeque::new(), rounds: HashMap::new(), roots: HashMap::new(),
+            deployments: vec![], snapshot_period: SNAPSHOT_PERIOD, snapshot_lag: SNAPSHOT_LAG, snapshots: HashMap::new(),
         };
         c.push(Block { header, txs: vec![], aux: vec![] }, None);
         c
@@ -424,6 +443,9 @@ impl Chain {
             if st.commits.is_empty() {
                 self.rounds.remove(&p.round);
             }
+        }
+        if let Some(s) = u.snapshot {
+            self.snapshots.remove(&s);
         }
         Some(b)
     }
@@ -496,8 +518,97 @@ impl Chain {
         !c.coinbase || height - c.prev.height >= self.params.maturity
     }
 
+    /// Configures soft-fork deployments for this chain instance. Panics if any deployment is invalid.
+    pub fn set_deployments(&mut self, deployments: Vec<Deployment>) {
+        assert!(deployments.iter().all(Deployment::is_valid), "invalid deployment parameters");
+        self.deployments = deployments;
+    }
+
+    /// Overrides the snapshot period and publication lag (for tests).
+    pub fn set_snapshot_schedule(&mut self, period: u32, lag: u32) {
+        assert!(period > 0 && lag > 0, "snapshot period and lag must be positive");
+        self.snapshot_period = period;
+        self.snapshot_lag = lag;
+    }
+
+    /// Evaluates a deployment's state at `height` along this chain's ancestors.
+    pub fn deployment_state(&self, d: &Deployment, height: u32) -> activation::State {
+        d.state_at(height, |h| self.headers.get(h as usize).map(|hd| hd.version))
+    }
+
+    /// Returns whether `rule` is active at `height` via any configured deployment.
+    pub fn is_rule_active(&self, rule: Rule, height: u32) -> bool {
+        self.deployments.iter().any(|d| d.rule == rule && self.deployment_state(d, height) == activation::State::Active)
+    }
+
+    /// Returns the snapshot height published at block `height`, if `height` is a publication height.
+    pub fn snapshot_for_publication(&self, height: u32) -> Option<u32> {
+        let s = height.checked_sub(self.snapshot_lag)?;
+        (s > 0 && s.is_multiple_of(self.snapshot_period)).then_some(s)
+    }
+
+    /// Computes the RFC 0002 item 6 state snapshot commitment for the current tip state:
+    /// `H("RIME/snapshot/v1", chain_id || s || block_id[s] || U || P)`.
+    pub fn snapshot_commitment(&self) -> H48 {
+        let mut utxo: Vec<_> = self.utxo.iter().collect();
+        utxo.sort_unstable_by_key(|(k, _)| **k);
+        let mut stream = Vec::with_capacity(utxo.len() * 114);
+        for ((txid, idx), c) in utxo {
+            let out = &c.prev.output;
+            stream.extend(txid);
+            stream.extend(idx.to_le_bytes());
+            stream.extend(out.value.to_le_bytes());
+            stream.push(out.policy_version);
+            stream.extend(out.policy_root);
+            stream.extend(c.prev.height.to_le_bytes());
+            stream.push(c.coinbase as u8);
+        }
+        let u_root = if stream.is_empty() {
+            h("RIME/snapshot/empty", &[])
+        } else {
+            let leaves = stream.chunks(SNAPSHOT_CHUNK).map(|c| h("RIME/snapshot/chunk", &[c])).collect();
+            merkle(leaves)
+        };
+
+        let mut p_buf = Vec::new();
+        let mut rounds: Vec<_> = self.rounds.iter().collect();
+        rounds.sort_unstable_by_key(|(r, _)| **r);
+        p_buf.extend((rounds.len() as u32).to_le_bytes());
+        for (r, st) in rounds {
+            p_buf.extend(r.to_le_bytes());
+            let mut commits: Vec<_> = st.commits.iter().collect();
+            commits.sort_unstable_by_key(|(k, _)| **k);
+            p_buf.extend((commits.len() as u32).to_le_bytes());
+            for ((txid, a), c) in commits {
+                p_buf.extend(txid);
+                p_buf.push(*a);
+                p_buf.extend(c.commitment);
+                p_buf.extend(c.order.0.to_le_bytes());
+                p_buf.extend(c.order.1.to_le_bytes());
+                p_buf.push(c.order.2);
+                p_buf.push(c.revealed as u8);
+            }
+            p_buf.extend((st.entries.len() as u32).to_le_bytes());
+            for e in &st.entries {
+                p_buf.extend(e.score.to_le_bytes());
+                p_buf.extend(e.order.0.to_le_bytes());
+                p_buf.extend(e.order.1.to_le_bytes());
+                p_buf.push(e.order.2);
+                p_buf.extend(e.payout);
+            }
+        }
+        let p_root = h("RIME/snapshot/puzzle", &[&p_buf]);
+
+        let s = self.tip().height;
+        h("RIME/snapshot/v1", &[&self.chain_id, &s.to_le_bytes(), &self.tip_id(), &u_root, &p_root])
+    }
+
     pub fn sunset(&self, height: u32) -> &'static [u16] {
-        if self.params.lattice_sunset.is_some_and(|s| height >= s) { LATTICE } else { &[] }
+        if self.params.lattice_sunset.is_some_and(|s| height >= s) || self.is_rule_active(Rule::LatticeSunset, height) {
+            LATTICE
+        } else {
+            &[]
+        }
     }
 
     pub fn next_target(&self) -> Target {
@@ -547,6 +658,22 @@ impl Chain {
         // Check the commitments first: every later failure is then a property of the block id.
         if b.roots() != (hd.tx_root, hd.witness_root) || b.aux_root() != hd.aux_root {
             return Err(BlockError::Body);
+        }
+        if self.is_rule_active(Rule::StateSnapshot, hd.height) {
+            let entry = b.aux.iter().find(|(t, _)| *t == SNAPSHOT_AUX_TYPE).map(|(_, c)| *c);
+            match self.snapshot_for_publication(hd.height) {
+                Some(s) => {
+                    let expected = self.snapshots.get(&s).copied();
+                    if entry.is_none() || entry != expected {
+                        return Err(BlockError::Header("snapshot"));
+                    }
+                }
+                None => {
+                    if entry.is_some() {
+                        return Err(BlockError::Header("snapshot"));
+                    }
+                }
+            }
         }
         let (cb, txs) = b.txs.split_first().ok_or(BlockError::Coinbase)?;
         let mut v = self.view();
@@ -621,7 +748,16 @@ impl Chain {
                 self.utxo.insert(o, c);
             }
         }
+        let height = b.header.height;
+        let is_snap = height > 0 && height.is_multiple_of(self.snapshot_period);
+        if is_snap {
+            undo.snapshot = Some(height);
+        }
         self.push(b, Some(undo));
+        if is_snap {
+            let c = self.snapshot_commitment();
+            self.snapshots.insert(height, c);
+        }
         Ok(())
     }
 
@@ -714,9 +850,16 @@ impl Chain {
         let mut v = self.view();
         let height = v.height;
         let prizes = self.settlement(height).map(|s| s.1).unwrap_or_default();
+        let mut aux = vec![];
+        if self.is_rule_active(Rule::StateSnapshot, height)
+            && let Some(s) = self.snapshot_for_publication(height)
+            && let Some(&c) = self.snapshots.get(&s)
+        {
+            aux.push((SNAPSHOT_AUX_TYPE, c));
+        }
         let mut cb = coinbase(height, 0, payout);
         cb.tx.outputs.extend(&prizes);
-        v.weight = cb.weight() + aux_weight(0);
+        v.weight = cb.weight() + aux_weight(aux.len());
         // Retry skipped transactions until nothing more fits, so a child listed before its parent is kept.
         let (mut txs, mut rest): (Vec<SignedTx>, Vec<&SignedTx>) = (vec![], pending.iter().collect());
         loop {
@@ -728,12 +871,14 @@ impl Chain {
         }
         cb.tx.outputs[0].value = miner_subsidy(height) + v.fees;
         txs.insert(0, cb);
+        let version = 1 | activation::signal_mask(&self.deployments, height, |h| self.headers.get(h as usize).map(|hd| hd.version));
         let header = Header {
-            version: 1, height, prev_id: self.tip_id(), time: now.max(self.median_time() + 1), target: self.next_target().0,
+            version, height, prev_id: self.tip_id(), time: now.max(self.median_time() + 1), target: self.next_target().0,
             nonce: 0, tx_root: [0; 48], witness_root: [0; 48], hist_root: self.mmr.root(), aux_root: [0; 48],
         };
-        let mut b = Block { header, txs, aux: vec![] };
+        let mut b = Block { header, txs, aux };
         (b.header.tx_root, b.header.witness_root) = b.roots();
+        b.header.aux_root = b.aux_root();
         b
     }
 
@@ -798,6 +943,12 @@ impl Chain {
         o.extend((self.undo.len() as u32).to_le_bytes());
         for u in &self.undo {
             write_undo(&mut o, u);
+        }
+
+        o.extend((self.snapshots.len() as u32).to_le_bytes());
+        for (&s, c) in &self.snapshots {
+            o.extend(s.to_le_bytes());
+            o.extend(c);
         }
 
         let digest = h("RIME/chainstate-v1", &[&o]);
@@ -897,15 +1048,25 @@ impl Chain {
             undo.push_back(read_undo(b)?);
         }
 
+        let n_snaps = u32::from_le_bytes(take(b)?) as usize;
+        let mut snapshots = HashMap::with_capacity(n_snaps);
+        for _ in 0..n_snaps {
+            let s = u32::from_le_bytes(take(b)?);
+            snapshots.insert(s, take(b)?);
+        }
+
         if !b.is_empty() {
             return Err(rime_core::Error::Encoding);
         }
 
-        Ok(Chain { params, chain_id, headers, log, ids, index, works, utxo, mmr, undo, rounds, roots })
+        Ok(Chain {
+            params, chain_id, headers, log, ids, index, works, utxo, mmr, undo, rounds, roots,
+            deployments: vec![], snapshot_period: SNAPSHOT_PERIOD, snapshot_lag: SNAPSHOT_LAG, snapshots,
+        })
     }
 }
 
-const SNAPSHOT_MAGIC: &[u8; 12] = b"RIME-STATE\x00\x01";
+const SNAPSHOT_MAGIC: &[u8; 12] = b"RIME-STATE\x00\x02";
 
 fn read_bool(b: &mut &[u8]) -> Result<bool, rime_core::Error> {
     let [v] = rime_core::policy::take(b)?;
@@ -1028,6 +1189,13 @@ fn write_undo(o: &mut Vec<u8>, u: &Undo) {
         o.extend(root);
         o.push(*spend as u8);
     }
+    match u.snapshot {
+        Some(s) => {
+            o.push(1);
+            o.extend(s.to_le_bytes());
+        }
+        None => o.push(0),
+    }
 }
 
 fn read_undo(b: &mut &[u8]) -> Result<Undo, rime_core::Error> {
@@ -1075,5 +1243,6 @@ fn read_undo(b: &mut &[u8]) -> Result<Undo, rime_core::Error> {
     for _ in 0..n_roots {
         roots.push((take(b)?, read_bool(b)?));
     }
-    Ok(Undo { spent, created, mmr, puzzle, settled, roots })
+    let snapshot = if read_bool(b)? { Some(u32::from_le_bytes(take(b)?)) } else { None };
+    Ok(Undo { spent, created, mmr, puzzle, settled, roots, snapshot })
 }
