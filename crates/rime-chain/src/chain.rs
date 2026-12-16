@@ -629,6 +629,11 @@ impl Chain {
         self.chain_id
     }
 
+    /// Replaces the backing block log (used when attaching disk storage to a restored snapshot).
+    pub fn set_log(&mut self, log: Box<dyn BlockLog>) {
+        self.log = log;
+    }
+
     /// Hashes the complete consensus state: tip, MMR, UTXO set, and active puzzle rounds.
     /// Two nodes on the same tip must agree; a rolled-back chain must match a replay.
     pub fn state_digest(&self) -> H48 {
@@ -758,4 +763,317 @@ impl Chain {
         self.connect(b.clone(), now, None)?; // PoW was just verified locally.
         Ok(b)
     }
+
+    /// Serializes the full local chain state (headers, MMR, UTXO set, active puzzle rounds,
+    /// address counters, and bounded undo records) with a trailing SHA3-384 integrity digest.
+    pub fn encode_snapshot(&self) -> Vec<u8> {
+        let mut o = Vec::new();
+        o.extend(SNAPSHOT_MAGIC);
+        o.extend(self.chain_id);
+
+        o.extend((self.headers.len() as u32).to_le_bytes());
+        for hd in &self.headers {
+            o.extend(hd.encode());
+        }
+        o.extend(self.mmr.encode());
+
+        o.extend((self.utxo.len() as u32).to_le_bytes());
+        for (op, c) in &self.utxo {
+            write_coin(&mut o, *op, *c);
+        }
+
+        o.extend((self.rounds.len() as u32).to_le_bytes());
+        for (&r, st) in &self.rounds {
+            o.extend(r.to_le_bytes());
+            write_round(&mut o, st);
+        }
+
+        o.extend((self.roots.len() as u32).to_le_bytes());
+        for (root, &(recv, spent)) in &self.roots {
+            o.extend(root);
+            o.extend(recv.to_le_bytes());
+            o.extend(spent.to_le_bytes());
+        }
+
+        o.extend((self.undo.len() as u32).to_le_bytes());
+        for u in &self.undo {
+            write_undo(&mut o, u);
+        }
+
+        let digest = h("RIME/chainstate-v1", &[&o]);
+        o.extend(digest);
+        o
+    }
+
+    /// Restores a [`Chain`] from a snapshot previously written by [`Chain::encode_snapshot`],
+    /// validating the checksum, chain ID, genesis header, and internal invariants.
+    pub fn from_snapshot(params: Params, log: Box<dyn BlockLog>, data: &[u8]) -> Result<Chain, rime_core::Error> {
+        use rime_core::policy::take;
+        if data.len() < SNAPSHOT_MAGIC.len() + 48 {
+            return Err(rime_core::Error::Encoding);
+        }
+        let (body, tag) = data.split_at(data.len() - 48);
+        if h("RIME/chainstate-v1", &[body]) != tag {
+            return Err(rime_core::Error::Encoding);
+        }
+        let b = &mut &body[..];
+        let magic: [u8; 12] = take(b)?;
+        if &magic != SNAPSHOT_MAGIC {
+            return Err(rime_core::Error::Encoding);
+        }
+        let chain_id: H48 = take(b)?;
+        if chain_id != params.chain_id() {
+            return Err(rime_core::Error::Encoding);
+        }
+
+        let n_headers = u32::from_le_bytes(take(b)?) as usize;
+        if n_headers == 0 {
+            return Err(rime_core::Error::Encoding);
+        }
+        let mut headers = Vec::with_capacity(n_headers);
+        let mut ids = Vec::with_capacity(n_headers);
+        let mut index = HashMap::with_capacity(n_headers);
+        let mut works = Vec::with_capacity(n_headers);
+        let mut total_work = 0u128;
+        for h_idx in 0..n_headers {
+            let hd = Header::read(b)?;
+            if hd.height != h_idx as u32 {
+                return Err(rime_core::Error::Encoding);
+            }
+            if h_idx > 0 && hd.prev_id != ids[h_idx - 1] {
+                return Err(rime_core::Error::Encoding);
+            }
+            let id = hd.id();
+            total_work = total_work.saturating_add(Target(hd.target).work());
+            index.insert(id, hd.height);
+            ids.push(id);
+            works.push(total_work);
+            headers.push(hd);
+        }
+
+        let z = [0; 48];
+        let expected_genesis = Header {
+            version: 1, height: 0, prev_id: z, time: params.genesis_time, target: params.limit.0, nonce: 0,
+            tx_root: z, witness_root: z, hist_root: z, aux_root: z,
+        };
+        if headers[0] != expected_genesis {
+            return Err(rime_core::Error::Encoding);
+        }
+
+        let mmr = Mmr::read(b)?;
+        if mmr.len() != n_headers as u32 || mmr.work() != total_work {
+            return Err(rime_core::Error::Encoding);
+        }
+
+        let n_utxo = u32::from_le_bytes(take(b)?) as usize;
+        let mut utxo = HashMap::with_capacity(n_utxo);
+        for _ in 0..n_utxo {
+            let (op, c) = read_coin(b)?;
+            utxo.insert(op, c);
+        }
+
+        let n_rounds = u32::from_le_bytes(take(b)?) as usize;
+        let mut rounds = HashMap::with_capacity(n_rounds);
+        for _ in 0..n_rounds {
+            let r = u32::from_le_bytes(take(b)?);
+            rounds.insert(r, read_round(b)?);
+        }
+
+        let n_roots = u32::from_le_bytes(take(b)?) as usize;
+        let mut roots = HashMap::with_capacity(n_roots);
+        for _ in 0..n_roots {
+            let root: H48 = take(b)?;
+            let recv = u32::from_le_bytes(take(b)?);
+            let spent = u32::from_le_bytes(take(b)?);
+            roots.insert(root, (recv, spent));
+        }
+
+        let n_undo = u32::from_le_bytes(take(b)?) as usize;
+        if n_undo > MAX_REORG as usize || n_undo > n_headers - 1 {
+            return Err(rime_core::Error::Encoding);
+        }
+        let mut undo = VecDeque::with_capacity(n_undo);
+        for _ in 0..n_undo {
+            undo.push_back(read_undo(b)?);
+        }
+
+        if !b.is_empty() {
+            return Err(rime_core::Error::Encoding);
+        }
+
+        Ok(Chain { params, chain_id, headers, log, ids, index, works, utxo, mmr, undo, rounds, roots })
+    }
+}
+
+const SNAPSHOT_MAGIC: &[u8; 12] = b"RIME-STATE\x00\x01";
+
+fn read_bool(b: &mut &[u8]) -> Result<bool, rime_core::Error> {
+    let [v] = rime_core::policy::take(b)?;
+    match v {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(rime_core::Error::Encoding),
+    }
+}
+
+fn write_coin(o: &mut Vec<u8>, op: Outpoint, c: Coin) {
+    o.extend(op.0);
+    o.extend(op.1.to_le_bytes());
+    o.extend(c.prev.output.value.to_le_bytes());
+    o.push(c.prev.output.policy_version);
+    o.extend(c.prev.output.policy_root);
+    o.extend(c.prev.height.to_le_bytes());
+    o.push(c.coinbase as u8);
+}
+
+fn read_coin(b: &mut &[u8]) -> Result<(Outpoint, Coin), rime_core::Error> {
+    use rime_core::policy::take;
+    let txid: H48 = take(b)?;
+    let vout = u32::from_le_bytes(take(b)?);
+    let value = u64::from_le_bytes(take(b)?);
+    let [policy_version] = take(b)?;
+    let policy_root: H48 = take(b)?;
+    let height = u32::from_le_bytes(take(b)?);
+    let coinbase = read_bool(b)?;
+    Ok(((txid, vout), Coin { prev: Prevout { output: Output { value, policy_version, policy_root }, height }, coinbase }))
+}
+
+fn write_round(o: &mut Vec<u8>, st: &RoundState) {
+    o.extend((st.commits.len() as u32).to_le_bytes());
+    for ((txid, a), c) in &st.commits {
+        o.extend(txid);
+        o.push(*a);
+        o.extend(c.commitment);
+        o.extend(c.order.0.to_le_bytes());
+        o.extend(c.order.1.to_le_bytes());
+        o.push(c.order.2);
+        o.push(c.revealed as u8);
+    }
+    o.extend((st.entries.len() as u32).to_le_bytes());
+    for e in &st.entries {
+        o.extend(e.score.to_le_bytes());
+        o.extend(e.order.0.to_le_bytes());
+        o.extend(e.order.1.to_le_bytes());
+        o.push(e.order.2);
+        o.extend(e.payout);
+    }
+}
+
+fn read_round(b: &mut &[u8]) -> Result<RoundState, rime_core::Error> {
+    use rime_core::policy::take;
+    let n_commits = u32::from_le_bytes(take(b)?) as usize;
+    let mut commits = HashMap::with_capacity(n_commits);
+    for _ in 0..n_commits {
+        let txid: H48 = take(b)?;
+        let [a] = take(b)?;
+        let commitment: H48 = take(b)?;
+        let oh = u32::from_le_bytes(take(b)?);
+        let op = u32::from_le_bytes(take(b)?);
+        let [oa] = take(b)?;
+        let revealed = read_bool(b)?;
+        commits.insert((txid, a), puzzle::Commit { commitment, order: (oh, op, oa), revealed });
+    }
+    let n_entries = u32::from_le_bytes(take(b)?) as usize;
+    let mut entries = Vec::with_capacity(n_entries);
+    for _ in 0..n_entries {
+        let score = u64::from_le_bytes(take(b)?);
+        let oh = u32::from_le_bytes(take(b)?);
+        let op = u32::from_le_bytes(take(b)?);
+        let [oa] = take(b)?;
+        let payout: H48 = take(b)?;
+        entries.push(Entry { score, order: (oh, op, oa), payout });
+    }
+    Ok(RoundState { commits, entries })
+}
+
+fn write_undo(o: &mut Vec<u8>, u: &Undo) {
+    o.extend((u.spent.len() as u32).to_le_bytes());
+    for (op, c) in &u.spent {
+        write_coin(o, *op, *c);
+    }
+    o.extend((u.created.len() as u32).to_le_bytes());
+    for (txid, vout) in &u.created {
+        o.extend(txid);
+        o.extend(vout.to_le_bytes());
+    }
+    o.extend(u.mmr.encode());
+    match &u.puzzle {
+        Some(p) => {
+            o.push(1);
+            o.extend(p.round.to_le_bytes());
+            o.extend((p.added.len() as u32).to_le_bytes());
+            for (txid, a) in &p.added {
+                o.extend(txid);
+                o.push(*a);
+            }
+            o.extend((p.revealed.len() as u32).to_le_bytes());
+            for (txid, a) in &p.revealed {
+                o.extend(txid);
+                o.push(*a);
+            }
+            o.extend((p.entries as u32).to_le_bytes());
+        }
+        None => o.push(0),
+    }
+    match &u.settled {
+        Some((r, st)) => {
+            o.push(1);
+            o.extend(r.to_le_bytes());
+            write_round(o, st);
+        }
+        None => o.push(0),
+    }
+    o.extend((u.roots.len() as u32).to_le_bytes());
+    for (root, spend) in &u.roots {
+        o.extend(root);
+        o.push(*spend as u8);
+    }
+}
+
+fn read_undo(b: &mut &[u8]) -> Result<Undo, rime_core::Error> {
+    use rime_core::policy::take;
+    let n_spent = u32::from_le_bytes(take(b)?) as usize;
+    let mut spent = Vec::with_capacity(n_spent);
+    for _ in 0..n_spent {
+        spent.push(read_coin(b)?);
+    }
+    let n_created = u32::from_le_bytes(take(b)?) as usize;
+    let mut created = Vec::with_capacity(n_created);
+    for _ in 0..n_created {
+        created.push((take(b)?, u32::from_le_bytes(take(b)?)));
+    }
+    let mmr = Mmr::read(b)?;
+    let puzzle = if read_bool(b)? {
+        let round = u32::from_le_bytes(take(b)?);
+        let n_added = u32::from_le_bytes(take(b)?) as usize;
+        let mut added = Vec::with_capacity(n_added);
+        for _ in 0..n_added {
+            let txid: H48 = take(b)?;
+            let [a] = take(b)?;
+            added.push((txid, a));
+        }
+        let n_rev = u32::from_le_bytes(take(b)?) as usize;
+        let mut revealed = Vec::with_capacity(n_rev);
+        for _ in 0..n_rev {
+            let txid: H48 = take(b)?;
+            let [a] = take(b)?;
+            revealed.push((txid, a));
+        }
+        let entries = u32::from_le_bytes(take(b)?) as usize;
+        Some(RoundUndo { round, added, revealed, entries })
+    } else {
+        None
+    };
+    let settled = if read_bool(b)? {
+        let r = u32::from_le_bytes(take(b)?);
+        Some((r, read_round(b)?))
+    } else {
+        None
+    };
+    let n_roots = u32::from_le_bytes(take(b)?) as usize;
+    let mut roots = Vec::with_capacity(n_roots);
+    for _ in 0..n_roots {
+        roots.push((take(b)?, read_bool(b)?));
+    }
+    Ok(Undo { spent, created, mmr, puzzle, settled, roots })
 }

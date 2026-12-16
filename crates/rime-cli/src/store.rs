@@ -3,9 +3,10 @@
 //! `rpc.addr` records the running node's local RPC address, and `rpc.cookie` the secret its clients send first.
 use crate::Res;
 use rime_chain::block::{Block, SignedTx};
-use rime_chain::chain::{BlockLog, Chain};
+use rime_chain::chain::{BlockLog, Chain, MemoryLog, Params};
 use rime_chain::pow::Pow;
 use rime_chain::tree::Tree;
+use rime_core::hash::H48;
 use rime_core::tx::Aux;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
@@ -91,6 +92,10 @@ impl BlockLog for FileLog {
     }
 }
 
+/// Refresh `chainstate.dat` every this many new blocks on `save()`.
+const SNAPSHOT_INTERVAL: u32 = 100;
+const SNAPSHOT_FILE: &str = "chainstate.dat";
+
 pub struct Store {
     dir: PathBuf,
     /// Holds the exclusive lock on the data directory.
@@ -98,6 +103,8 @@ pub struct Store {
     pub tree: Tree,
     pub pending: Vec<SignedTx>,
     pub scheduled: Vec<SignedTx>,
+    snapshot_height: u32,
+    snapshot_tip: Option<H48>,
 }
 
 /// Returns the round of the transaction's first puzzle reveal.
@@ -124,17 +131,71 @@ fn write_txs(dir: &std::path::Path, name: &str, txs: &[SignedTx]) -> Res {
     Ok(fs::rename(tmp, dir.join(name))?)
 }
 
+fn write_atomic(dir: &std::path::Path, name: &str, data: &[u8]) -> Res {
+    let tmp = dir.join(format!("{name}.tmp"));
+    let mut f = File::create(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    Ok(fs::rename(tmp, dir.join(name))?)
+}
+
+/// Reads the block stored at 1-based height `h` using pre-scanned byte offsets.
+fn read_block_at(file: &File, offsets: &[u64], h: usize) -> Res<Block> {
+    let (start, end) = (*offsets.get(h - 1).ok_or("missing offset")?, *offsets.get(h).ok_or("missing offset")?);
+    let mut raw = vec![0; (end - start) as usize];
+    let mut f = file.try_clone()?;
+    f.seek(SeekFrom::Start(start))?;
+    f.read_exact(&mut raw)?;
+    Block::decode(&raw[4..]).map_err(|e| format!("corrupt block {h}: {e:?}").into())
+}
+
+/// Attempts to restore `chainstate.dat`, verify it against `blocks.dat`, and replay any blocks after it.
+fn try_load_snapshot(dir: &std::path::Path, params: Params, file: &File, offsets: &[u64]) -> Option<(Chain, u32, H48)> {
+    let data = fs::read(dir.join(SNAPSHOT_FILE)).ok()?;
+    let mut chain = Chain::from_snapshot(params, Box::new(MemoryLog::default()), &data).ok()?;
+    let snap_h = chain.tip().height as usize;
+    if snap_h >= offsets.len() {
+        return None;
+    }
+    if snap_h > 0 {
+        let b = read_block_at(file, offsets, snap_h).ok()?;
+        if b.header.id() != chain.tip_id() {
+            return None;
+        }
+    }
+    let valid = *offsets.last()?;
+    let genesis = Block { header: chain.header(0)?.clone(), txs: vec![], aux: vec![] };
+    let log = FileLog {
+        file: Mutex::new(file.try_clone().ok()?),
+        genesis: Some(genesis),
+        ends: offsets[..=snap_h].to_vec(),
+        stored: valid,
+    };
+    chain.set_log(Box::new(log));
+    let snap_tip = chain.tip_id();
+    for h in snap_h + 1..offsets.len() {
+        let block = read_block_at(file, offsets, h).ok()?;
+        chain.connect(block, now(), None).ok()?;
+    }
+    Some((chain, snap_h as u32, snap_tip))
+}
+
 impl Store {
-    /// Replays all stored blocks, rechecking PoW if `full` is set.
+    /// Opens the configured data directory, using `chainstate.dat` when `full` is false
+    /// and replaying every block (including PoW) when `full` is true.
     pub fn open(full: bool) -> Res<Store> {
-        let dir = dir();
+        Store::open_at(dir(), crate::NET, full)
+    }
+
+    pub fn open_at(dir: PathBuf, params: Params, full: bool) -> Res<Store> {
         fs::create_dir_all(&dir)?;
         let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("blocks.dat"))?;
         if file.try_lock().is_err() {
             return Err(format!("another rime process is using {}", dir.display()).into());
         }
-        // Discard a partial block left by an interrupted write.
+        // Scan block offsets and discard any partial block left by an interrupted write.
         let (total, mut valid) = (file.metadata()?.len(), 0u64);
+        let mut offsets = vec![0u64];
         let mut r = BufReader::new(file.try_clone()?);
         let mut len = [0; 4];
         while valid + 4 <= total {
@@ -145,27 +206,26 @@ impl Store {
             }
             r.seek_relative(next as i64 - valid as i64 - 4)?;
             valid = next;
+            offsets.push(valid);
         }
         if valid < total {
             file.set_len(valid)?;
         }
-        let log = FileLog { file: Mutex::new(file.try_clone()?), genesis: None, ends: vec![], stored: valid };
-        let (mut chain, mut pow) = (Chain::with_log(crate::NET, Box::new(log)), Pow::default());
-        let mut r = BufReader::new(file.try_clone()?);
-        r.seek(SeekFrom::Start(0))?;
-        let mut raw = vec![];
-        for h in 1.. {
-            if r.stream_position()? >= valid {
-                break;
+
+        let (chain, snapshot_height, snapshot_tip) = if !full {
+            if let Some((chain, h, tip)) = try_load_snapshot(&dir, params, &file, &offsets) {
+                (chain, h, Some(tip))
+            } else {
+                // Discard any corrupt or mismatched snapshot so it is rebuilt cleanly.
+                let _ = fs::remove_file(dir.join(SNAPSHOT_FILE));
+                (replay_all(&file, params, valid, false)?, 0, None)
             }
-            r.read_exact(&mut len)?;
-            raw.resize(u32::from_le_bytes(len) as usize, 0);
-            r.read_exact(&mut raw)?;
-            let block = Block::decode(&raw).map_err(|e| format!("corrupt block {h}: {e:?}"))?;
-            chain.connect(block, now(), full.then_some(&mut pow)).map_err(|e| format!("invalid block {h}: {e:?}"))?;
-        }
+        } else {
+            (replay_all(&file, params, valid, true)?, 0, None)
+        };
+
         let (pending, scheduled) = (read_txs(dir.join("pending.dat"))?, read_txs(dir.join("scheduled.dat"))?);
-        let mut s = Store { dir, file, tree: Tree::new(chain), pending, scheduled };
+        let mut s = Store { dir, file, tree: Tree::new(chain), pending, scheduled, snapshot_height, snapshot_tip };
         s.prune();
         Ok(s)
     }
@@ -185,12 +245,29 @@ impl Store {
         self.pending = keep;
     }
 
-    /// Flushes blocks, which are written as they connect, and persists pending transactions.
+    /// Atomically persists the current chainstate to `chainstate.dat`.
+    pub fn save_snapshot(&mut self) -> Res {
+        let data = self.tree.chain.encode_snapshot();
+        write_atomic(&self.dir, SNAPSHOT_FILE, &data)?;
+        self.snapshot_height = self.tree.chain.tip().height;
+        self.snapshot_tip = Some(self.tree.chain.tip_id());
+        Ok(())
+    }
+
+    /// Flushes blocks, persists pending transactions, and periodically updates `chainstate.dat`.
     pub fn save(&mut self) -> Res {
         self.file.sync_data()?;
         self.prune();
         write_txs(&self.dir, "pending.dat", &self.pending)?;
-        write_txs(&self.dir, "scheduled.dat", &self.scheduled)
+        write_txs(&self.dir, "scheduled.dat", &self.scheduled)?;
+        let h = self.tree.chain.tip().height;
+        let tip = self.tree.chain.tip_id();
+        let reorged = h < self.snapshot_height || (h == self.snapshot_height && self.snapshot_tip.is_some_and(|t| t != tip));
+        let due = h.saturating_sub(self.snapshot_height) >= SNAPSHOT_INTERVAL;
+        if reorged || due {
+            self.save_snapshot()?;
+        }
+        Ok(())
     }
 
     /// Drops scheduled reveals whose round has ended and returns those whose reveal window has opened.
@@ -200,6 +277,26 @@ impl Store {
         self.scheduled.retain(|t| reveal_round(t).is_some_and(|r| next < (r + 1) * k));
         self.scheduled.iter().filter(|t| t.tx.lock_height <= next).cloned().collect()
     }
+}
+
+fn replay_all(file: &File, params: Params, valid: u64, full: bool) -> Res<Chain> {
+    let log = FileLog { file: Mutex::new(file.try_clone()?), genesis: None, ends: vec![], stored: valid };
+    let (mut chain, mut pow) = (Chain::with_log(params, Box::new(log)), Pow::default());
+    let mut r = BufReader::new(file.try_clone()?);
+    r.seek(SeekFrom::Start(0))?;
+    let mut len = [0; 4];
+    let mut raw = vec![];
+    for h in 1.. {
+        if r.stream_position()? >= valid {
+            break;
+        }
+        r.read_exact(&mut len)?;
+        raw.resize(u32::from_le_bytes(len) as usize, 0);
+        r.read_exact(&mut raw)?;
+        let block = Block::decode(&raw).map_err(|e| format!("corrupt block {h}: {e:?}"))?;
+        chain.connect(block, now(), full.then_some(&mut pow)).map_err(|e| format!("invalid block {h}: {e:?}"))?;
+    }
+    Ok(chain)
 }
 
 #[cfg(test)]
@@ -232,5 +329,77 @@ mod tests {
         }
         assert_eq!((f.metadata().unwrap().len(), d.state_digest()), (stored, c.state_digest()));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn snapshot_restores_replays_tail_and_rewinds() {
+        let dir = std::env::temp_dir().join(format!("rime-snap-ok-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (mut pow, mut now) = (Pow::default(), DEVNET.genesis_time);
+        let mut mined = vec![];
+        let digest_at_6;
+        {
+            let mut s = Store::open_at(dir.clone(), DEVNET, false).unwrap();
+            for _ in 0..4 {
+                now += 120;
+                mined.push(s.tree.chain.mine([2; 48], &[], now, &mut pow).unwrap());
+            }
+            s.save_snapshot().unwrap();
+            for _ in 0..2 {
+                now += 120;
+                mined.push(s.tree.chain.mine([3; 48], &[], now, &mut pow).unwrap());
+            }
+            s.save().unwrap();
+            digest_at_6 = s.tree.chain.state_digest();
+        }
+        // Reopen using the snapshot at height 4 and replay blocks 5..=6.
+        let mut s = Store::open_at(dir.clone(), DEVNET, false).unwrap();
+        assert_eq!(s.snapshot_height, 4);
+        assert_eq!(s.tree.chain.tip().height, 6);
+        assert_eq!(s.tree.chain.state_digest(), digest_at_6);
+        assert_eq!(s.tree.chain.blocks_from(1).collect::<Vec<_>>(), mined);
+        // Rewinding across the snapshot boundary must work using restored undo records.
+        for expected in mined.iter().rev() {
+            assert_eq!(s.tree.chain.disconnect().as_ref(), Some(expected));
+        }
+        assert_eq!(s.tree.chain.tip().height, 0);
+        drop(s);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn corrupt_snapshot_is_discarded_and_rebuilt() {
+        let dir = std::env::temp_dir().join(format!("rime-snap-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (mut pow, mut now) = (Pow::default(), DEVNET.genesis_time);
+        let expected_digest;
+        {
+            let mut s = Store::open_at(dir.clone(), DEVNET, false).unwrap();
+            for _ in 0..3 {
+                now += 120;
+                s.tree.chain.mine([4; 48], &[], now, &mut pow).unwrap();
+            }
+            s.save_snapshot().unwrap();
+            s.save().unwrap();
+            expected_digest = s.tree.chain.state_digest();
+        }
+        // Flip a byte in chainstate.dat; open must discard it and replay blocks.dat cleanly.
+        let snap_path = dir.join(SNAPSHOT_FILE);
+        let mut bytes = fs::read(&snap_path).unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0xff;
+        fs::write(&snap_path, bytes).unwrap();
+
+        let s = Store::open_at(dir.clone(), DEVNET, false).unwrap();
+        assert!(!snap_path.exists());
+        assert_eq!(s.tree.chain.tip().height, 3);
+        assert_eq!(s.tree.chain.state_digest(), expected_digest);
+        drop(s);
+
+        // Full check also validates every block with PoW.
+        let s = Store::open_at(dir.clone(), DEVNET, true).unwrap();
+        assert_eq!(s.tree.chain.state_digest(), expected_digest);
+        drop(s);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

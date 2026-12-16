@@ -12,7 +12,7 @@ This document lists the known limitations of the T0 public testnet (`testnet-t0r
 
 ## Node
 
-- **Startup replays the chain.** The node re-validates every stored block at startup. This takes seconds today and grows with the chain. A persisted chainstate is planned (RFC 0002, item 7).
+- **Startup snapshot.** The node periodically persists `chainstate.dat` and replays only blocks after it on startup; a corrupt or mismatched snapshot is discarded and rebuilt from `blocks.dat`. `rime check` still revalidates the full chain from genesis.
 - **Reorganization depth.** A node keeps undo data for 10,080 blocks and at most 4,096 side-chain blocks. A deeper or longer competing chain needs a resync from scratch.
 - **Memory.** Light-mode mining uses about 256 MiB per thread; `--fast` needs about 2.3 GiB. Use `--max-memory` to stop the node cleanly before the system runs out.
 - **Mempool limits.** The node holds at most 1,000 ordinary transactions and requires 10 grains per weight unit. Underpaying transactions are not relayed.

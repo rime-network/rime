@@ -70,7 +70,7 @@ impl Header {
         o
     }
 
-    fn read(b: &mut &[u8]) -> Result<Header, Error> {
+    pub(crate) fn read(b: &mut &[u8]) -> Result<Header, Error> {
         Ok(Header {
             version: u32::from_le_bytes(take(b)?),
             height: u32::from_le_bytes(take(b)?),
@@ -187,5 +187,32 @@ impl Mmr {
 
     pub fn work(&self) -> u128 {
         self.peaks.iter().fold(0, |a, p| a.saturating_add(p.1))
+    }
+
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut o = Vec::with_capacity(8 + self.peaks.len() * 64);
+        o.extend(self.count.to_le_bytes());
+        o.extend((self.peaks.len() as u32).to_le_bytes());
+        for (id, w) in &self.peaks {
+            o.extend(id);
+            o.extend(w.to_le_bytes());
+        }
+        o
+    }
+
+    pub(crate) fn read(b: &mut &[u8]) -> Result<Mmr, Error> {
+        let count = u32::from_le_bytes(take(b)?);
+        let n = u32::from_le_bytes(take(b)?) as usize;
+        if n > 32 {
+            return Err(Error::Encoding);
+        }
+        let peaks = (0..n)
+            .map(|_| Ok((take(b)?, u128::from_le_bytes(take(b)?))))
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok(Mmr { count, peaks })
+    }
+
+    pub(crate) fn len(&self) -> u32 {
+        self.count
     }
 }
