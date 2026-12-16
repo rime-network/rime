@@ -31,6 +31,26 @@ pub struct Wallet {
     vault: bool,
 }
 
+/// A spendable output owned by the wallet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoinInfo {
+    pub outpoint: Outpoint,
+    pub value: u64,
+    pub height: u32,
+    pub index: u32,
+    pub exposed: bool,
+}
+
+/// Fee and size preview for a payment, computed without recording exposure or signing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Estimate {
+    pub fee: u64,
+    pub change: u64,
+    pub inputs: usize,
+    pub addresses: usize,
+    pub weight: usize,
+}
+
 /// Address state including pending transactions, also returned by RPC.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RootInfo {
@@ -158,6 +178,14 @@ impl Exposure {
     }
 }
 
+struct Selection<'a> {
+    picked: Vec<(&'a Account, Outpoint, Prevout)>,
+    fee: u64,
+    change: u64,
+    weight: usize,
+    change_root: H48,
+}
+
 impl Wallet {
     /// Scans one template in index order, calling `query` once per batch.
     /// Scanning stops after a batch that has never been used or exposed.
@@ -213,22 +241,51 @@ impl Wallet {
         self.slots.iter().enumerate().filter(|(_, s)| !s.used && !s.exposed).nth(k).map(|(i, s)| (i as u32, &s.account))
     }
 
+    /// Returns all currently spendable outputs across scanned addresses.
+    pub fn utxos(&self) -> Vec<CoinInfo> {
+        let mut out = vec![];
+        for (i, s) in self.slots.iter().enumerate() {
+            for (o, p) in &s.coins {
+                out.push(CoinInfo {
+                    outpoint: *o,
+                    value: p.output.value,
+                    height: p.height,
+                    index: i as u32,
+                    exposed: s.exposed,
+                });
+            }
+        }
+        out
+    }
+
+    /// Estimates the fee, change, and weight of a payment without modifying exposure or signing.
+    pub fn estimate(&self, to: H48, amount: u64, how: &str) -> Res<Estimate> {
+        let s = self.select(to, amount, how, 0)?;
+        let mut addrs = HashSet::new();
+        for (a, _, _) in &s.picked {
+            addrs.insert(*a as *const Account);
+        }
+        Ok(Estimate { fee: s.fee, change: s.change, inputs: s.picked.len(), addresses: addrs.len(), weight: s.weight })
+    }
+
     pub fn pay(&self, exposure: &mut Exposure, chain_id: &H48, to: H48, amount: u64, how: &str) -> Res<SignedTx> {
         self.build(exposure, chain_id, to, amount, how, vec![])
     }
 
-    /// Builds and signs a transaction carrying `aux` records, draining each selected address
-    /// so no funds remain under a newly exposed public key. Records the exposure before signing.
-    pub fn build(&self, exposure: &mut Exposure, chain_id: &H48, to: H48, amount: u64, how: &str, aux: Vec<Aux>) -> Res<SignedTx> {
-        let leaf = (how == "backup") as usize;
-        let change = self.slots.iter().map(|s| s.account.policy.root()).zip(&self.slots)
+    fn select(&self, to: H48, amount: u64, how: &str, extra: usize) -> Res<Selection<'_>> {
+        let leaf = match (self.vault, how) {
+            (true, "vault") => 0,
+            (false, "daily") => 0,
+            (false, "backup") => 1,
+            _ => return Err("spending mode does not match wallet template".into()),
+        };
+        let change_root = self.slots.iter().map(|s| s.account.policy.root()).zip(&self.slots)
             .find(|(r, s)| !s.used && !s.exposed && *r != to).expect("last batch is fresh").0;
-        let extra = 4 * aux.iter().map(|a| a.encode().len()).sum::<usize>();
         let mut order: Vec<&Slot> = self.slots.iter().filter(|s| !s.coins.is_empty()).collect();
         order.sort_by_key(|s| !s.exposed); // Drain exposed addresses first.
         let mut picked: Vec<(&Account, Outpoint, Prevout)> = vec![];
         let (mut sum, mut witness) = (0u64, 0);
-        let mut fee = 0;
+        let (mut fee, mut weight) = (0, 0);
         for s in order {
             let room = MAX_INPUTS - picked.len();
             let coins = &s.coins[..s.coins.len().min(room)];
@@ -238,12 +295,22 @@ impl Wallet {
             witness += s.account.policy.analyze(&[]).leaves[leaf].max_witness + 3 * (coins.len() - 1);
             picked.extend(coins.iter().map(|(o, p)| (&s.account, *o, *p)));
             sum += coins.iter().map(|c| c.1.output.value).sum::<u64>();
-            fee = (4 * (19 + 56 * picked.len() + 2 * 57) + extra + witness) as u64 * relay::FEE_RATE;
+            weight = 4 * (19 + 56 * picked.len() + 2 * 57) + extra + witness;
+            fee = weight as u64 * relay::FEE_RATE;
             if amount.checked_add(fee).is_some_and(|n| sum >= n) {
                 break;
             }
         }
-        let rest = amount.checked_add(fee).and_then(|n| sum.checked_sub(n)).ok_or("insufficient spendable balance (newly mined coins must mature)")?;
+        let change = amount.checked_add(fee).and_then(|n| sum.checked_sub(n))
+            .ok_or("insufficient spendable balance (newly mined coins must mature)")?;
+        Ok(Selection { picked, fee, change, weight, change_root })
+    }
+
+    /// Builds and signs a transaction carrying `aux` records, draining each selected address
+    /// so no funds remain under a newly exposed public key. Records the exposure before signing.
+    pub fn build(&self, exposure: &mut Exposure, chain_id: &H48, to: H48, amount: u64, how: &str, aux: Vec<Aux>) -> Res<SignedTx> {
+        let extra = 4 * aux.iter().map(|a| a.encode().len()).sum::<usize>();
+        let Selection { picked, fee, change: rest, change_root: change, .. } = self.select(to, amount, how, extra)?;
         let out = |value, policy_root| Output { value, policy_version: POLICY_V0, policy_root };
         let mut outputs = vec![out(amount, to)];
         if rest > 0 {
@@ -289,7 +356,11 @@ mod tests {
         }
         for (vault, how) in [(true, "vault"), (false, "daily"), (false, "backup")] {
             let to = Wallet::local(&[8; 32], true, &ex, &c, &[]).receive().policy.root();
-            let t = Wallet::local(&seed, vault, &ex, &c, &[]).pay(&mut ex, &cid, to, rime_chain::chain::COIN, how).unwrap();
+            let w = Wallet::local(&seed, vault, &ex, &c, &[]);
+            let est = w.estimate(to, rime_chain::chain::COIN, how).unwrap();
+            let t = w.pay(&mut ex, &cid, to, rime_chain::chain::COIN, how).unwrap();
+            assert_eq!(est.fee, t.tx.fee, "{how}");
+            assert_eq!(est.inputs, t.tx.inputs.len(), "{how}");
             assert_eq!(relay::check(&t, &[]), Ok(()), "{how}");
             c.accepts(&[], &t).unwrap();
         }

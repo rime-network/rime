@@ -55,6 +55,11 @@ pub fn encode(seed: &Seed, pass: Option<&str>) -> Res<String> {
     Ok(format!("{MAGIC} {} {} {}", hex(&salt), hex(&nonce), hex(&sealed)))
 }
 
+/// Returns whether `text` is an encrypted wallet file.
+pub fn is_encrypted(text: &str) -> bool {
+    text.split_whitespace().next() == Some(MAGIC)
+}
+
 /// Decodes wallet file text, calling `pass` only if the seed is encrypted.
 pub fn decode(text: &str, pass: impl FnOnce() -> Res<String>) -> Res<Seed> {
     let invalid = || -> Box<dyn std::error::Error> { "invalid wallet file".into() };

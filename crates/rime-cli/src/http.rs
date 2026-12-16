@@ -120,9 +120,12 @@ fn write(mut s: &TcpStream, r: Response) {
     let reason = match r.status {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        409 => "Conflict",
         429 => "Too Many Requests",
+        503 => "Service Unavailable",
         _ => "Error",
     };
     let head = format!(
@@ -137,6 +140,11 @@ fn write(mut s: &TcpStream, r: Response) {
 /// Serves requests until the listener fails. Each connection carries one request.
 pub fn serve(listen: SocketAddr, handler: impl Fn(&Request) -> Response + Send + Sync + 'static) -> Res {
     let l = TcpListener::bind(listen).map_err(|e| format!("failed to listen on {listen}: {e}"))?;
+    serve_listener(l, handler)
+}
+
+/// Serves requests on an already-bound listener.
+pub fn serve_listener(l: TcpListener, handler: impl Fn(&Request) -> Response + Send + Sync + 'static) -> Res {
     let (handler, pool) = (Arc::new(handler), Arc::new(AtomicUsize::new(0)));
     for s in l.incoming().flatten() {
         let Some(permit) = Permit::take(&pool, MAX_CONNS) else { continue };
@@ -144,7 +152,7 @@ pub fn serve(listen: SocketAddr, handler: impl Fn(&Request) -> Response + Send +
         thread::spawn(move || {
             let _permit = permit;
             let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-            let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+            let _ = s.set_write_timeout(Some(Duration::from_secs(60)));
             let r = match read(&s) {
                 Some(req) => h(&req),
                 None => Response::error(400, "bad request"),

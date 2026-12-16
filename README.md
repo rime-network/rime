@@ -66,16 +66,25 @@ Commit a tour strictly shorter than the strip baseline while the same window is 
 
 Use the round number from `jobs` with `rime puzzle leaderboard <round>` and, after settlement, `rime puzzle result <round>`. Add `--json` to any puzzle command.
 
-## Dashboard and faucet
+## Desktop app, local wallet, and faucet
 
-With the node running, start each service in its own terminal.
+A native cross-platform desktop client (Tauri v2 for macOS, Windows, and Linux) lives in [desktop/](desktop/README.md). It embeds the Rust wallet and node over IPC with no local HTTP port.
+
+From the CLI, you can also open the local web wallet and node console (binds to loopback only and opens your default browser on macOS, Linux, and Windows; pass `--no-open` on headless machines):
 
 ```sh
-rime dashboard
+rime wallet miner.wallet
+```
+
+Or run `rime wallet` with no file argument to use `<data-dir>/wallet`, where you can create or restore a 24-word wallet, check Vault and Standard balances, preview fees, send transfers, and pause or resume mining. Keep the printed access link private.
+
+To run a local faucet with the node running:
+
+```sh
 rime faucet miner.wallet --listen 127.0.0.1:8335 --amount 10
 ```
 
-Open the dashboard’s printed link to check status or pause and resume mining. Keep its access token private. The faucet at `http://127.0.0.1:8335` pays 10 RIME per claim from the funded Vault wallet.
+The faucet at `http://127.0.0.1:8335` pays 10 RIME per claim from the funded Vault wallet.
 
 ## More
 

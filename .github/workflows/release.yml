@@ -58,11 +58,12 @@ jobs:
           Prebuilt `rime` for the T0 public testnet. Unaudited; test coins have no value and the network may be reset at any time.
 
           1. Download the archive for your platform and check it against `SHA256SUMS`.
-          2. `rime new miner.wallet`
+          2. Open the local web wallet with `rime wallet` (or `rime.exe wallet` on Windows), or create one via CLI with `rime new miner.wallet`.
           3. `rime node --peer seed.rime.network:9333 --mine miner.wallet`
           4. Claim test coins at https://faucet.rime.network and see https://rime.network/mine for more.
 
           macOS may block the unsigned binary; allow it with `xattr -d com.apple.quarantine rime`.
+          Windows Defender SmartScreen may warn on the unsigned `rime.exe`; verify `SHA256SUMS` before running.
           Run the latest release: the seed node does not accept older protocol versions.
           EOF
           sed -i 's/^          //' NOTES.md

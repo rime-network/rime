@@ -11,15 +11,28 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static OVERRIDE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Overrides the default data directory when `RIME_DIR` is not set (used by the desktop app).
+pub fn set_default_dir(path: PathBuf) {
+    let _ = OVERRIDE_DIR.set(path);
+}
+
 pub fn dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("RIME_DIR").unwrap_or(crate::NET.name.into()))
+    if let Some(env_dir) = std::env::var_os("RIME_DIR") {
+        return PathBuf::from(env_dir);
+    }
+    if let Some(d) = OVERRIDE_DIR.get() {
+        return d.clone();
+    }
+    PathBuf::from(crate::NET.name)
 }
 
 /// Returns the local RPC address if a node holds the data directory lock.
