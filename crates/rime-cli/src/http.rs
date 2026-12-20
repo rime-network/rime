@@ -21,6 +21,8 @@ pub struct Request {
     pub fields: HashMap<String, String>,
     /// Lowercase header names.
     pub headers: HashMap<String, String>,
+    /// Raw request body bytes.
+    pub body: Vec<u8>,
     pub peer: IpAddr,
 }
 
@@ -81,9 +83,9 @@ fn fields(s: &str, into: &mut HashMap<String, String>) {
     }
 }
 
-fn read(stream: &TcpStream) -> Option<Request> {
+fn read(stream: &TcpStream, max_body: usize) -> Option<Request> {
     let peer = stream.peer_addr().ok()?.ip();
-    let mut r = BufReader::new(stream.take((MAX_HEAD + MAX_BODY) as u64));
+    let mut r = BufReader::new(stream.take((MAX_HEAD + max_body) as u64));
     let (mut line, mut head) = (String::new(), vec![]);
     loop {
         line.clear();
@@ -105,7 +107,7 @@ fn read(stream: &TcpStream) -> Option<Request> {
     let mut f = HashMap::new();
     fields(query, &mut f);
     let len: usize = headers.get("content-length").map_or(Some(0), |v| v.parse().ok())?;
-    if len > MAX_BODY {
+    if len > max_body {
         return None;
     }
     let mut body = vec![0; len];
@@ -113,7 +115,7 @@ fn read(stream: &TcpStream) -> Option<Request> {
     if headers.get("content-type").is_some_and(|t| t.starts_with("application/x-www-form-urlencoded")) {
         fields(&String::from_utf8_lossy(&body), &mut f);
     }
-    Some(Request { method, path: path.to_string(), fields: f, headers, peer })
+    Some(Request { method, path: path.to_string(), fields: f, headers, body, peer })
 }
 
 fn write(mut s: &TcpStream, r: Response) {
@@ -139,21 +141,38 @@ fn write(mut s: &TcpStream, r: Response) {
 
 /// Serves requests until the listener fails. Each connection carries one request.
 pub fn serve(listen: SocketAddr, handler: impl Fn(&Request) -> Response + Send + Sync + 'static) -> Res {
+    serve_with_limit(listen, MAX_BODY, handler)
+}
+
+/// Serves requests with a custom maximum request body size in bytes.
+pub fn serve_with_limit(
+    listen: SocketAddr,
+    max_body: usize,
+    handler: impl Fn(&Request) -> Response + Send + Sync + 'static,
+) -> Res {
     let l = TcpListener::bind(listen).map_err(|e| format!("failed to listen on {listen}: {e}"))?;
-    serve_listener(l, handler)
+    serve_listener_with_limit(l, max_body, handler)
 }
 
 /// Serves requests on an already-bound listener.
 pub fn serve_listener(l: TcpListener, handler: impl Fn(&Request) -> Response + Send + Sync + 'static) -> Res {
+    serve_listener_with_limit(l, MAX_BODY, handler)
+}
+
+fn serve_listener_with_limit(
+    l: TcpListener,
+    max_body: usize,
+    handler: impl Fn(&Request) -> Response + Send + Sync + 'static,
+) -> Res {
     let (handler, pool) = (Arc::new(handler), Arc::new(AtomicUsize::new(0)));
     for s in l.incoming().flatten() {
         let Some(permit) = Permit::take(&pool, MAX_CONNS) else { continue };
         let h = handler.clone();
         thread::spawn(move || {
             let _permit = permit;
-            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
             let _ = s.set_write_timeout(Some(Duration::from_secs(60)));
-            let r = match read(&s) {
+            let r = match read(&s, max_body) {
                 Some(req) => h(&req),
                 None => Response::error(400, "bad request"),
             };

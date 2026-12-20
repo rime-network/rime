@@ -78,6 +78,12 @@ pub enum Msg {
     GetTx(H48),
     /// Response to `GetTx`. `height` is `None` for mempool transactions.
     TxFound { height: Option<u32>, tx: Option<SignedTx> },
+    /// Builds an unsolved block template paying the coinbase to `H48` (local RPC only).
+    GetTemplate(H48),
+    /// Response to `GetTemplate`: unsolved block plus the RandomX PoW key for its height.
+    Template { block: Block, pow_key: H48 },
+    /// Submits a solved block to the local node for validation and relay (local RPC only).
+    SubmitBlock(Block),
 }
 
 /// One puzzle round as seen from the current tip.
@@ -243,6 +249,9 @@ impl Msg {
                 };
                 &mut w
             }
+            Msg::GetTemplate(payout) => w.u8(20).bytes(payout),
+            Msg::Template { block, pow_key } => w.u8(21).blob(&block.encode()).bytes(pow_key),
+            Msg::SubmitBlock(block) => w.u8(22).blob(&block.encode()),
             Msg::Puzzle(p) => {
                 w.u8(15).u32(p.height).u32(p.round).u64(p.pool).u32(p.commits);
                 match &p.seed {
@@ -319,6 +328,9 @@ impl Msg {
                 };
                 Msg::TxFound { height, tx }
             }
+            20 => Msg::GetTemplate(take(b)?),
+            21 => Msg::Template { block: Block::decode(blob(b)?)?, pow_key: take(b)? },
+            22 => Msg::SubmitBlock(Block::decode(blob(b)?)?),
             15 => Msg::Puzzle(PuzzleInfo {
                 height: u32_(b)?, round: u32_(b)?, pool: u64_(b)?, commits: u32_(b)?,
                 seed: if bool_(b)? { Some(take(b)?) } else { None },

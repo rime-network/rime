@@ -6,6 +6,7 @@ pub mod keyfile;
 mod mempool;
 pub mod net;
 pub mod node;
+mod pool_rpc;
 pub mod puzzle;
 mod resources;
 mod secure;
@@ -68,6 +69,8 @@ node (joins the T0 testnet; data directory ./testnet-t0r1, override with RIME_DI
                                                alias for rime wallet
   rime faucet <wallet> [--listen host:port] [--amount RIME] [--behind-proxy]
                                               serve a testnet faucet paid from <wallet>
+  rime pool-rpc --payout <address> [--listen 127.0.0.1:8332] [--token <secret>]
+                                              serve JSON-RPC 2.0 (getblocktemplate, submitblock) for mining pools
 balance, send, status, and puzzle use local RPC when the node is running.
 
 encrypted wallets ask for their passphrase, or read RIME_PASSPHRASE (and RIME_NEW_PASSPHRASE when changing it).
@@ -118,6 +121,7 @@ pub fn run_cli() -> ExitCode {
         ["node", ref rest @ ..] => node_cmd(rest),
         ["puzzle", ref rest @ ..] => puzzle::run(rest),
         ["faucet", ref rest @ ..] => faucet::run(rest),
+        ["pool-rpc", ref rest @ ..] => pool_rpc::run(rest),
         ["wallet" | "dashboard", ref rest @ ..] => dashboard::run(rest),
         _ => Err(USAGE.into()),
     };

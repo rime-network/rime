@@ -617,6 +617,15 @@ impl Node {
                 }
                 Msg::TxFound { height: None, tx: None }
             }
+            Msg::GetTemplate(payout) => {
+                let c = &self.store.tree.chain;
+                let block = c.template(payout, &self.store.pending, now());
+                let pow_key = c.pow_key(block.header.height);
+                Msg::Template { block, pow_key }
+            }
+            Msg::SubmitBlock(b) => {
+                Msg::Done(self.on_block(b, None).err().map(|e| format!("{e:?}")).unwrap_or_default())
+            }
             _ => Msg::Done("unsupported request".into()),
         }
     }
