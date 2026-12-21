@@ -1,4 +1,5 @@
-//! Minimal JSON-RPC 2.0 server for mining pools (`getblocktemplate`, `submitblock`, `getblockchaininfo`).
+//! Minimal JSON-RPC 2.0 server for mining pools (`getblocktemplate`, `submitblock`, `getblockchaininfo`,
+//! `getblockhash`, `getblock`, `validateaddress`).
 //! Runs against a local running `rime node` over the authenticated loopback RPC.
 use crate::http::{self, Request, Response, escape};
 use crate::net::Msg;
@@ -15,12 +16,15 @@ const NONCE_OFFSET: usize = 68;
 /// Allow up to 8 MiB JSON-RPC payloads so full hex-encoded blocks fit comfortably.
 const MAX_RPC_BODY: usize = 8 << 20;
 
-const USAGE: &str = "usage: rime pool-rpc --payout <address> [--listen 127.0.0.1:8332] [--token <secret>]
+const USAGE: &str = "usage: rime pool-rpc --payout <address> [--listen 127.0.0.1:8332] [--token <secret> | --token-file <path>]
 
 JSON-RPC 2.0 methods on POST /:
   getblockchaininfo              chain height, tip, difficulty, peers, supply
   getblocktemplate [address]     unsolved block template, RandomX pow_key, target, header_hex, block_hex
-  submitblock <block_hex>        validate and broadcast a solved block";
+  submitblock <block_hex>        validate and broadcast a solved block
+  getblockhash <height>          main-chain block hash at height (for confirmation / orphan checks)
+  getblock <hash>                main-chain block metadata, confirmations, and txids (-5 if orphaned/unknown)
+  validateaddress <address>      validate Bech32m address against the active network prefix";
 
 pub fn run(args: &[&str]) -> Res {
     let mut payout: Option<H48> = None;
@@ -41,6 +45,16 @@ pub fn run(args: &[&str]) -> Res {
                 token = Some(args[i + 1].to_string());
                 i += 2;
             }
+            "--token-file" if i + 1 < args.len() => {
+                let raw = std::fs::read_to_string(args[i + 1])
+                    .map_err(|e| format!("failed to read --token-file {}: {e}", args[i + 1]))?;
+                let trimmed = raw.trim().to_string();
+                if trimmed.is_empty() {
+                    return Err(format!("--token-file {} is empty", args[i + 1]).into());
+                }
+                token = Some(trimmed);
+                i += 2;
+            }
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -50,7 +64,7 @@ pub fn run(args: &[&str]) -> Res {
     }
     let default_payout = payout.ok_or_else(|| format!("missing --payout <address>\n{USAGE}"))?;
     if !listen.ip().is_loopback() && token.is_none() {
-        return Err("refusing to bind pool-rpc to a non-loopback address without --token <secret>".into());
+        return Err("refusing to bind pool-rpc to a non-loopback address without --token or --token-file".into());
     }
     println!("rime pool-rpc ({}) listening on http://{listen}/", NET.name);
     http::serve_with_limit(listen, MAX_RPC_BODY, move |req| handle(req, default_payout, token.as_deref()))
@@ -83,6 +97,22 @@ fn handle(req: &Request, default_payout: H48, token: Option<&str>) -> Response {
     let Some(call) = parse_rpc(body) else {
         return rpc_err("null", -32700, "malformed JSON-RPC request");
     };
+    if call.method == "validateaddress" {
+        let Some(addr) = call.params.first() else {
+            return rpc_err(&call.id, -32602, "validateaddress requires [address]");
+        };
+        let res = match address::decode(NET.hrp, addr) {
+            Some((v, _)) if v == rime_core::tx::POLICY_V0 => format!(
+                "{{\"isvalid\":true,\"address\":\"{}\",\"network\":\"{}\",\"hrp\":\"{}\",\"policy_version\":{}}}",
+                escape(addr),
+                escape(NET.name),
+                escape(NET.hrp),
+                v
+            ),
+            _ => format!("{{\"isvalid\":false,\"address\":\"{}\"}}", escape(addr)),
+        };
+        return rpc_ok(&call.id, &res);
+    }
     let Some(n) = running_node() else {
         return rpc_err(&call.id, -32000, "local rime node is not running");
     };
@@ -148,6 +178,61 @@ fn handle(req: &Request, default_payout: H48, token: Option<&str>) -> Response {
             match node::call(n, &Msg::SubmitBlock(block)) {
                 Ok(Msg::Done(e)) if e.is_empty() => rpc_ok(&call.id, "null"),
                 Ok(Msg::Done(e)) => rpc_err(&call.id, -25, &e),
+                Ok(_) => rpc_err(&call.id, -32000, "unexpected node response"),
+                Err(e) => rpc_err(&call.id, -32000, &e.to_string()),
+            }
+        }
+        "getblockhash" => {
+            let Some(h_str) = call.params.first() else {
+                return rpc_err(&call.id, -32602, "getblockhash requires [height]");
+            };
+            let Ok(height) = h_str.parse::<u32>() else {
+                return rpc_err(&call.id, -32602, "invalid block height");
+            };
+            match node::call(n, &Msg::GetBlockRange { from: height, count: 1 }) {
+                Ok(Msg::Blocks(bs)) => match bs.first() {
+                    Some(b) if b.header.height == height => rpc_ok(&call.id, &format!("\"{}\"", hex(&b.header.id()))),
+                    _ => rpc_err(&call.id, -8, "block height out of range"),
+                },
+                Ok(_) => rpc_err(&call.id, -32000, "unexpected node response"),
+                Err(e) => rpc_err(&call.id, -32000, &e.to_string()),
+            }
+        }
+        "getblock" => {
+            let Some(hash_str) = call.params.first() else {
+                return rpc_err(&call.id, -32602, "getblock requires [block_hash]");
+            };
+            let Ok(raw) = decode_hex(hash_str) else {
+                return rpc_err(&call.id, -32602, "invalid hex in block_hash");
+            };
+            let Ok(id): Result<H48, _> = raw.try_into() else {
+                return rpc_err(&call.id, -32602, "block_hash must be 48 bytes (96 hex chars)");
+            };
+            match node::call(n, &Msg::GetBlockByHash(id)) {
+                Ok(Msg::BlockFound { confirmations, block: Some(b) }) => {
+                    let size = b.encode().len();
+                    let diff = Target(b.header.target).work();
+                    let cb_val = b.txs.first().and_then(|t| t.tx.outputs.first()).map_or(0, |o| o.value);
+                    let txids: Vec<String> = b.txs.iter().map(|t| format!("\"{}\"", hex(&t.tx.txid()))).collect();
+                    let res = format!(
+                        "{{\"hash\":\"{}\",\"confirmations\":{},\"height\":{},\"version\":{},\"previousblockhash\":\"{}\",\"time\":{},\"bits\":\"{:08x}\",\"difficulty\":{},\"nonce\":{},\"size\":{},\"tx_count\":{},\"tx\":[{}],\"coinbasevalue\":{}}}",
+                        hex(&b.header.id()),
+                        confirmations,
+                        b.header.height,
+                        b.header.version,
+                        hex(&b.header.prev_id),
+                        b.header.time,
+                        b.header.target,
+                        diff,
+                        b.header.nonce,
+                        size,
+                        b.txs.len(),
+                        txids.join(","),
+                        cb_val,
+                    );
+                    rpc_ok(&call.id, &res)
+                }
+                Ok(Msg::BlockFound { block: None, .. }) => rpc_err(&call.id, -5, "block not found"),
                 Ok(_) => rpc_err(&call.id, -32000, "unexpected node response"),
                 Err(e) => rpc_err(&call.id, -32000, &e.to_string()),
             }
@@ -242,7 +327,7 @@ fn parse_rpc(input: &str) -> Option<RpcCall> {
         match key.as_str() {
             "method" => method = Some(p.string()?),
             "id" => id = p.raw_scalar()?,
-            "params" => params = p.string_array()?,
+            "params" => params = p.param_array()?,
             _ => p.skip_value()?,
         }
         p.ws();
@@ -320,7 +405,7 @@ impl<'a> Parser<'a> {
         let slice = std::str::from_utf8(&self.b[start..self.i]).ok()?;
         if slice.is_empty() { None } else { Some(slice.to_string()) }
     }
-    fn string_array(&mut self) -> Option<Vec<String>> {
+    fn param_array(&mut self) -> Option<Vec<String>> {
         self.expect(b'[')?;
         let mut out = vec![];
         loop {
@@ -329,7 +414,12 @@ impl<'a> Parser<'a> {
                 self.bump();
                 return Some(out);
             }
-            out.push(self.string()?);
+            let item = if self.peek() == Some(b'"') {
+                self.string()?
+            } else {
+                self.raw_scalar()?
+            };
+            out.push(item);
             self.ws();
             match self.peek() {
                 Some(b',') => {
@@ -413,6 +503,37 @@ mod tests {
 
         let c2 = parse_rpc(r#"{"id":"req-9","method":"getblockchaininfo"}"#).unwrap();
         assert_eq!(c2, RpcCall { id: "\"req-9\"".into(), method: "getblockchaininfo".into(), params: vec![] });
+
+        let c3 = parse_rpc(r#"{"jsonrpc":"2.0","id":7,"method":"getblockhash","params":[4862]}"#).unwrap();
+        assert_eq!(c3, RpcCall { id: "7".into(), method: "getblockhash".into(), params: vec!["4862".into()] });
+    }
+
+    #[test]
+    fn validateaddress_checks_network_prefix_and_checksum() {
+        let valid = address::encode(NET.hrp, rime_core::tx::POLICY_V0, &[0x2a; 48]);
+        let req = Request {
+            method: "POST".into(),
+            path: "/".into(),
+            headers: std::collections::HashMap::new(),
+            fields: std::collections::HashMap::new(),
+            body: format!(r#"{{"jsonrpc":"2.0","id":1,"method":"validateaddress","params":["{valid}"]}}"#).into_bytes(),
+            peer: "127.0.0.1".parse().unwrap(),
+        };
+        let resp = handle(&req, [0u8; 48], None);
+        let body = String::from_utf8(resp.body).unwrap();
+        assert!(body.contains(r#""isvalid":true"#), "got {body}");
+
+        let bad_req = Request {
+            method: "POST".into(),
+            path: "/".into(),
+            headers: std::collections::HashMap::new(),
+            fields: std::collections::HashMap::new(),
+            body: br#"{"jsonrpc":"2.0","id":2,"method":"validateaddress","params":["not_an_address"]}"#.to_vec(),
+            peer: "127.0.0.1".parse().unwrap(),
+        };
+        let bad_resp = handle(&bad_req, [0u8; 48], None);
+        let bad_body = String::from_utf8(bad_resp.body).unwrap();
+        assert!(bad_body.contains(r#""isvalid":false"#), "got {bad_body}");
     }
 
     #[test]

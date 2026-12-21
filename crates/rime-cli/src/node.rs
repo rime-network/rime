@@ -626,6 +626,15 @@ impl Node {
             Msg::SubmitBlock(b) => {
                 Msg::Done(self.on_block(b, None).err().map(|e| format!("{e:?}")).unwrap_or_default())
             }
+            Msg::GetBlockByHash(id) => {
+                let c = &self.store.tree.chain;
+                if let Some(h) = c.height_of(&id) {
+                    let confirmations = c.tip().height.saturating_sub(h).saturating_add(1);
+                    Msg::BlockFound { confirmations, block: c.block(h) }
+                } else {
+                    Msg::BlockFound { confirmations: 0, block: None }
+                }
+            }
             _ => Msg::Done("unsupported request".into()),
         }
     }

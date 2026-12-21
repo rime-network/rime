@@ -84,6 +84,10 @@ pub enum Msg {
     Template { block: Block, pow_key: H48 },
     /// Submits a solved block to the local node for validation and relay (local RPC only).
     SubmitBlock(Block),
+    /// Looks up a main-chain block by its 48-byte header ID (local RPC only).
+    GetBlockByHash(H48),
+    /// Response to `GetBlockByHash`: `confirmations == 0` and `block == None` if unknown or orphaned.
+    BlockFound { confirmations: u32, block: Option<Block> },
 }
 
 /// One puzzle round as seen from the current tip.
@@ -252,6 +256,14 @@ impl Msg {
             Msg::GetTemplate(payout) => w.u8(20).bytes(payout),
             Msg::Template { block, pow_key } => w.u8(21).blob(&block.encode()).bytes(pow_key),
             Msg::SubmitBlock(block) => w.u8(22).blob(&block.encode()),
+            Msg::GetBlockByHash(id) => w.u8(23).bytes(id),
+            Msg::BlockFound { confirmations, block } => {
+                w.u8(24).u32(*confirmations);
+                match block {
+                    Some(b) => w.u8(1).blob(&b.encode()),
+                    None => w.u8(0),
+                }
+            }
             Msg::Puzzle(p) => {
                 w.u8(15).u32(p.height).u32(p.round).u64(p.pool).u32(p.commits);
                 match &p.seed {
@@ -331,6 +343,12 @@ impl Msg {
             20 => Msg::GetTemplate(take(b)?),
             21 => Msg::Template { block: Block::decode(blob(b)?)?, pow_key: take(b)? },
             22 => Msg::SubmitBlock(Block::decode(blob(b)?)?),
+            23 => Msg::GetBlockByHash(take(b)?),
+            24 => {
+                let confirmations = u32_(b)?;
+                let block = if bool_(b)? { Some(Block::decode(blob(b)?)?) } else { None };
+                Msg::BlockFound { confirmations, block }
+            }
             15 => Msg::Puzzle(PuzzleInfo {
                 height: u32_(b)?, round: u32_(b)?, pool: u64_(b)?, commits: u32_(b)?,
                 seed: if bool_(b)? { Some(take(b)?) } else { None },
