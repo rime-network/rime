@@ -12,28 +12,30 @@ This RFC proposes concrete consensus and launch-process rules for Rime mainnet t
 
 | # | Item | Proposal | Target |
 |---|---|---|---|
-| 1 | Slow-start emission | Linear subsidy ramp from `1.0 RIME` to `50.0 RIME` over the first `21,600` blocks (~30 days) | Mainnet genesis |
+| 1 | Slow-start emission | Linear subsidy ramp from `10.0 RIME` to `50.0 RIME` over the first `5,040` blocks (~7 days, averaging `30 RIME/block` in Week 1) | Mainnet genesis |
 | 2 | Verifiable genesis | Anchor mainnet genesis entropy to a pre-announced future Bitcoin mainnet block hash | Mainnet genesis |
 | 3 | Long-term issuance | Zero premine, permanent `0.5 RIME/block` tail emission, evaluate smooth decay vs. 4-year halving | Mainnet freeze |
 | 4 | Non-hashrate access | Keep 2% `F0` optimization puzzle at `0%` fork-choice weight; allow future `F1`/`F2` tracks via soft fork | Mainnet & post-launch |
 | 5 | Governance boundary | Two-layer RFC + 90% hashpower soft-fork signaling (RFC 0002); no on-chain coin-voting DAO | Permanent |
 
-## 1. 30-Day Linear Slow-Start (`h = 1..21,600`)
+## 1. 7-Day Linear Slow-Start (`h = 1..5,040`, `10 -> 50 RIME`)
 
-On `testnet-t0r1`, block subsidy begins immediately at `50 RIME` at height `1`. While convenient for testing, full issuance at height `1` rewards whoever scripts the fastest launch-minute cloud deployment.
-
-For mainnet, block subsidy during the first `RAMP = 21,600` blocks (~30 days at the 120-second target interval) ramps linearly from `1.0 RIME` to `50.0 RIME`:
+On `testnet-t0r1`, block subsidy begins immediately at `50 RIME` at height `1`. After early miner and pool operator feedback on the initial 30-day (`1 -> 50 RIME`) draft, this revision shortens the ramp to **7 days (`RAMP = 5,040` blocks)** and raises the starting floor to **`10.0 RIME`** (20% of full subsidy, averaging `30.0 RIME/block` across Week 1):
 
 ```text
 if h == 0:
     subsidy = 0
-else if h < 21_600:
-    subsidy = 1 * COIN + (49 * COIN * h) / 21_600
+else if h < 5_040:
+    subsidy = 10 * COIN + (40 * COIN * h) / 5_040
 else:
-    subsidy = base_schedule(h - 21_600)
+    subsidy = base_schedule(h - 5_040)
 ```
 
-Combined with Rime's per-block ASERT difficulty adjustment (`tau = 3,600 s`), a 30-day ramp makes short-term cloud-rental instamining uneconomical while giving independent mining pools (`rime pool-rpc`), block explorers, and home CPU miners a full month to onboard before peak issuance begins.
+This balances two real-world launch constraints:
+- **Against cloud-rental instamining:** Launching at `10 RIME` alongside per-block ASERT difficulty (`tau = 3,600 s`) and a future Bitcoin block hash prevents mercenary cloud fleets from extracting a full-subsidy windfall in the opening hours.
+- **For Day 1 miners and pools:** Starting at `10 RIME` and reaching full `50 RIME` after one week preserves meaningful early-miner upside instead of starving honest launch participants for a month.
+
+Two community-proposed alternatives remain open for review before mainnet freeze: **0-day slow-start** (full `50 RIME` from block 1, relying solely on the future Bitcoin hash + simultaneous public release) and **14-day slow-start** (`10,080` blocks).
 
 ## 2. Verifiable No-Ninja Genesis
 
@@ -72,6 +74,6 @@ Rime already implements a height-based soft-fork signaling engine in `crates/rim
 
 Feedback is requested in GitHub Discussions and Discord (`#dev-and-crypto` / `#mining-and-pools`) on:
 
-1. Is **30 days** (`21,600` blocks) the right slow-start ramp, or would **14 days** (`10,080` blocks) strike a better balance for early pool operators?
+1. Does the updated **7-day (`10 -> 50 RIME`)** ramp strike the right balance between deterring hour-1 cloud rentals and rewarding Day 1 miners, or should we choose **0-day** or **14-day**?
 2. Should mainnet keep the classic **4-year halving** (Option A) or move to **smooth geometric decay** (Option B)?
 3. Are there additional `pool-rpc` or Stratum primitives needed before `T1` and mainnet launch?
