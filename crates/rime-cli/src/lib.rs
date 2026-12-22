@@ -72,8 +72,8 @@ node (joins the T0 testnet; data directory ./testnet-t0r1, override with RIME_DI
                                               serve a testnet faucet paid from <wallet>
   rime pool-rpc --payout <address> [--listen 127.0.0.1:8332] [--token <secret> | --token-file <path>]
                                               serve JSON-RPC 2.0 for mining pools
-  rime pool-mine --pool <host:port> --address <address> [--pass <worker>] [--threads N]
-                                              open-source Stratum CPU miner (rx/rime)
+  rime pool-mine --pool <host:port> --address <address> [--pass <worker>] [--threads N] [--fast]
+                                              open-source Stratum CPU miner (rx/rime; --fast uses 2 GiB dataset, ~6x faster)
 balance, send, status, and puzzle use local RPC when the node is running.
 
 encrypted wallets ask for their passphrase, or read RIME_PASSPHRASE (and RIME_NEW_PASSPHRASE when changing it).

@@ -1,5 +1,6 @@
 //! Built-in open-source Stratum CPU miner (`rx/rime` login/job/submit protocol).
 //! Connects directly to any compatible Rime mining pool without external closed-source binaries.
+use crate::fast;
 use crate::http::escape;
 use crate::{NET, Res};
 use rime_chain::pow::Pow;
@@ -12,9 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: rime pool-mine --pool <host:port> --address <address> [--pass <worker>] [--threads N]
+const USAGE: &str = "usage: rime pool-mine --pool <host:port> --address <address> [--pass <worker>] [--threads N] [--fast]
 
-Connects to an rx/rime Stratum pool using open-source RandomX light-mode workers.";
+Connects to an rx/rime Stratum pool using open-source RandomX workers (pass --fast for ~6x faster shared 2 GiB dataset mode).";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Job {
@@ -38,6 +39,7 @@ pub fn run(args: &[&str]) -> Res {
     let mut addr: Option<String> = None;
     let mut pass = "x".to_string();
     let mut threads = thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let mut fast_mode = false;
     let mut max_shares: Option<u64> = None;
     let mut i = 0;
     while i < args.len() {
@@ -58,6 +60,10 @@ pub fn run(args: &[&str]) -> Res {
                 threads = args[i + 1].parse::<usize>().map_err(|_| "bad --threads")?.max(1);
                 i += 2;
             }
+            "--fast" => {
+                fast_mode = true;
+                i += 1;
+            }
             "--max-shares" if i + 1 < args.len() => {
                 max_shares = Some(args[i + 1].parse::<u64>().map_err(|_| "bad --max-shares")?);
                 i += 2;
@@ -77,9 +83,11 @@ pub fn run(args: &[&str]) -> Res {
         return Err(format!("unsupported policy version {v}").into());
     }
 
-    println!("rime pool-mine ({}) -> {pool} ({threads} thread{})", NET.name, if threads == 1 { "" } else { "s" });
+    let mode = if fast_mode { "fast, shared 2 GiB dataset" } else { "light, pass --fast for ~6x speedup" };
+    println!("rime pool-mine ({}) -> {pool} ({threads} thread{}, {mode})", NET.name, if threads == 1 { "" } else { "s" });
 
     let shared = Arc::new(Mutex::new(SharedState::default()));
+    let datasets = fast_mode.then(fast::Datasets::default);
     let stop = Arc::new(AtomicBool::new(false));
     let hashes = Arc::new(AtomicU64::new(0));
     let accepted = Arc::new(AtomicU64::new(0));
@@ -96,6 +104,7 @@ pub fn run(args: &[&str]) -> Res {
             threads,
             max_shares,
             &shared,
+            datasets.as_ref(),
             &stop,
             &hashes,
             &accepted,
@@ -121,6 +130,7 @@ fn run_session(
     threads: usize,
     max_shares: Option<u64>,
     shared: &Arc<Mutex<SharedState>>,
+    datasets: Option<&fast::Datasets>,
     stop: &Arc<AtomicBool>,
     hashes: &Arc<AtomicU64>,
     accepted: &Arc<AtomicU64>,
@@ -168,6 +178,7 @@ fn run_session(
 
     for tid in 0..threads {
         let shared = Arc::clone(shared);
+        let datasets = datasets.cloned();
         let writer = Arc::clone(&writer);
         let session_stop = Arc::clone(&session_stop);
         let stop = Arc::clone(stop);
@@ -177,6 +188,7 @@ fn run_session(
 
         workers.push(thread::spawn(move || {
             let mut pow = Pow::default();
+            let mut fast_vm: Option<(H48, fast::Vm)> = None;
             let mut local_gen = 0u64;
             let mut cur: Option<Job> = None;
             let mut buf: Vec<u8> = Vec::new();
@@ -209,7 +221,22 @@ fn run_session(
                 }
                 let nbytes = encode_nonce(nonce, job.nonce_size);
                 buf[job.nonce_offset..job.nonce_offset + job.nonce_size].copy_from_slice(&nbytes);
-                match pow.hash(&job.seed_hash, &buf) {
+                let hash_res = if let Some(ds) = &datasets {
+                    if fast_vm.as_ref().is_none_or(|(k, _)| k != &job.seed_hash) {
+                        fast_vm = ds.vm(&job.seed_hash).map(|vm| (job.seed_hash, vm));
+                        if fast_vm.is_some() && tid == 0 {
+                            println!("[pool-mine] fast-mode 2 GiB RandomX dataset active");
+                        }
+                    }
+                    if let Some((_, vm)) = &fast_vm {
+                        Ok(vm.hash(&buf))
+                    } else {
+                        pow.hash(&job.seed_hash, &buf)
+                    }
+                } else {
+                    pow.hash(&job.seed_hash, &buf)
+                };
+                match hash_res {
                     Ok(hash) => {
                         hashes.fetch_add(1, Ordering::Relaxed);
                         if share_meets_target(&hash, &job.target) {

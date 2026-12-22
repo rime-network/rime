@@ -1,4 +1,4 @@
-# Rime Network Pool Operator Guide (`v0.3.7-t0r1`)
+# Rime Network Pool Operator Guide (`v0.3.8-t0r1`)
 
 This document specifies how to run a Rime mining pool against a local `rime node` using the built-in JSON-RPC 2.0 daemon (`rime pool-rpc`) and how to speak the `rx/rime` Stratum protocol supported by the official open-source miners (`rime pool-mine` and Rime Desktop Wallet `v0.3.7+`).
 
