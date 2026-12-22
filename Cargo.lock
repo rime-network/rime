@@ -332,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "rime-chain"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "randomx-rs",
  "rime-core",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "rime-cli"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "rime-core"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "fips204",
  "fips205",
