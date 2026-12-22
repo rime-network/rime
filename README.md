@@ -41,7 +41,7 @@ rime pool-mine --pool rime.koboldpool.com:4300 --address <your_trime1_addr> --th
 
 Independent community testnet pool: [Kobold Pool](https://koboldpool.com/rime/) (`rime.koboldpool.com:4300` PPLNS / `4310` Solo, testnet only).
 
-To run your own mining pool against a synced local node, attach the built-in JSON-RPC 2.0 server (`getblockchaininfo`, `getblocktemplate`, `submitblock`, `getblockhash`, `getblock`, `validateaddress`):
+To run your own mining pool against a synced local node, attach the built-in JSON-RPC 2.0 server (`getblockchaininfo`, `getblocktemplate`, `submitblock`, `getblockhash`, `getblock`, `validateaddress`). See the full [Pool Operator Guide](docs/pool-operator-guide.md) for JSON-RPC examples and the `rx/rime` Stratum wire specification:
 
 ```sh
 rime pool-rpc --payout <your_trime1_addr> --listen 127.0.0.1:8332 --token-file /path/to/secret
@@ -82,6 +82,10 @@ Use a fresh index for each payment. Keep the wallet’s `.exposed` log. Never re
 Run `rime puzzle status` and wait for a commit window. Round 0 is closed. Each round lasts 180 blocks (about 6 hours) and uses 16,384 points; the [whitepaper](docs/whitepaper.md#83-puzzle-track-rules) gives the rules. For a local devnet with 60-block rounds, build with `cargo build --release --features devnet`.
 
 ```sh
+# One-command automatic solver, commit, and reveal loop (v0.3.7+):
+rime puzzle auto miner.wallet 30 --watch
+
+# Or run each step manually:
 rime puzzle instance points.json
 rime puzzle solve points.json tour.bin 10
 rime puzzle score points.json tour.bin
