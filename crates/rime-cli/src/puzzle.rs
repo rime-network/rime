@@ -25,6 +25,9 @@ pub const USAGE: &str = "puzzle (add --json for machine-readable output):
   rime puzzle commit <wallet> <solution.bin> [--standard] [--manual]
                                               commit to a solution; the node reveals it automatically
                                               unless --manual is given
+  rime puzzle auto <wallet> [seconds] [--standard] [--watch]
+                                              fetch live round, solve in memory, commit, and schedule
+                                              reveal in one command (default 15s; --watch loops rounds)
   rime puzzle jobs <wallet>                    list your commits and their status
   rime puzzle reveal <wallet> <job>            submit a reveal now
   rime puzzle leaderboard [round]              show valid reveals and projected prizes
@@ -252,6 +255,21 @@ fn commit(wallet: &str, solution: &str, vault: bool, auto: bool) -> Res {
     let seed = p.seed.expect("a round in its commit phase has a seed");
     let inst = Instance::generate(&seed, rules.n);
     let (sol, score) = read_solution(solution, &inst)?;
+    commit_solution(wallet, r, &seed, &inst, sol, score, vault, auto)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_solution(
+    wallet: &str,
+    r: u32,
+    seed: &H48,
+    inst: &Instance,
+    sol: Vec<u8>,
+    score: u64,
+    vault: bool,
+    auto: bool,
+) -> Res {
+    let rules = NET.puzzle;
     if score >= inst.baseline() {
         return Err(format!("score {score} does not beat the baseline {}", inst.baseline()).into());
     }
@@ -272,7 +290,7 @@ fn commit(wallet: &str, solution: &str, vault: bool, auto: bool) -> Res {
     let cid = NET.chain_id();
     let how = if vault { "vault" } else { "daily" };
     println!("signing with SLH-DSA, a few seconds...");
-    let commitment = data.commitment(&cid, r, &seed);
+    let commitment = data.commitment(&cid, r, seed);
     let c = w.build(&mut exposure, &cid, fee_root, REVEAL_BUDGET, how, vec![Aux::Commit { round: r, commitment }])?;
 
     let input = Input { prev_txid: c.tx.txid(), prev_index: 0, sequence: 0 };
@@ -302,6 +320,56 @@ fn commit(wallet: &str, solution: &str, vault: bool, auto: bool) -> Res {
         false => println!("reveal between heights {} and {} with: rime puzzle reveal {wallet} {job}", rules.start(r, Phase::Reveal), (r + 1) * rules.k - 1),
     }
     Ok(())
+}
+
+fn auto_solve(wallet: &str, secs: u64, vault: bool, watch: bool) -> Res {
+    let rules = NET.puzzle;
+    let mut last_committed: Option<u32> = None;
+    loop {
+        let p = fetch(None)?;
+        let next = p.height + 1;
+        let phase = rules.phase(next);
+        if phase != Phase::Commit {
+            let next_open = (p.round + 1) * rules.k;
+            if !watch {
+                return Err(format!(
+                    "round {} is in {} phase (tip {}); next commit window opens at height {next_open} (pass --watch to wait)",
+                    p.round, phase_name(phase), p.height
+                ).into());
+            }
+            println!("[puzzle auto] round {} in {} phase (tip {}); waiting for commit window at height {next_open}...", p.round, phase_name(phase), p.height);
+            std::thread::sleep(Duration::from_secs(30));
+            continue;
+        }
+        if last_committed == Some(p.round) {
+            if !watch {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_secs(30));
+            continue;
+        }
+        let seed = p.seed.ok_or("active commit round has no seed")?;
+        let inst = Instance::generate(&seed, rules.n);
+        let base = inst.baseline();
+        println!("[puzzle auto] round {} commit window open (pool {}, baseline {base}); solving for {secs}s...", p.round, coins(p.pool));
+        let tour = normalize(&solver::solve(&inst, Instant::now() + Duration::from_secs(secs)));
+        let sol = encode_solution(&tour);
+        let score = inst.score(&sol).map_err(|e| format!("solver produced an invalid tour: {e:?}"))?;
+        let pct = 100.0 * (1.0 - score as f64 / base as f64);
+        println!("[puzzle auto] solved score {score} ({pct:.2}% below baseline {base})");
+        if score >= base {
+            if !watch {
+                return Err(format!("score {score} did not beat baseline {base}; try more seconds").into());
+            }
+            std::thread::sleep(Duration::from_secs(15));
+            continue;
+        }
+        commit_solution(wallet, p.round, &seed, &inst, sol, score, vault, true)?;
+        last_committed = Some(p.round);
+        if !watch {
+            return Ok(());
+        }
+    }
 }
 
 fn job_status(j: &Job, p: &PuzzleInfo) -> String {
@@ -409,6 +477,19 @@ pub fn run(args: &[&str]) -> Res {
         ["score", i, s] => score(i, s, json),
         ["commit", w, s, ref flags @ ..] if flags.iter().all(|f| ["--standard", "--manual"].contains(f)) => {
             commit(w, s, !flags.contains(&"--standard"), !flags.contains(&"--manual"))
+        }
+        ["auto", w, ref rest @ ..] => {
+            let mut secs = 15u64;
+            let mut vault = true;
+            let mut watch = false;
+            for &arg in rest {
+                match arg {
+                    "--standard" => vault = false,
+                    "--watch" => watch = true,
+                    n => secs = n.parse().map_err(|_| "seconds must be a whole number")?,
+                }
+            }
+            auto_solve(w, secs.max(1), vault, watch)
         }
         ["jobs", w] => jobs(w, json),
         ["reveal", w, j] => reveal(w, j),
