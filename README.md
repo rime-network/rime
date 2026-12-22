@@ -122,6 +122,8 @@ The faucet at `http://127.0.0.1:8335` pays 10 RIME per claim from the funded Vau
 
 - [rime.network](https://rime.network), [Live Explorer](https://rime.network/explorer), [Discord](https://discord.gg/rXW9MAfXR), and [@rime_network](https://x.com/rime_network) on X
 - [PQ Benchmarks](docs/benchmarks.md), [L1 Comparison](docs/comparison.md), and [zero-dependency F0 starter solver](examples/f0_starter.py)
+
+<sub>Registry verification: pqb-verify-143</sub>
 - [FAQ](docs/faq.md) and [known issues](docs/known-issues.md)
 - [Security policy](SECURITY.md) and [code of conduct](CODE_OF_CONDUCT.md)
 - [Whitepaper](docs/whitepaper.md), [RFC 0001](docs/rfc/0001-public-testnet.md) (public testnet), [RFC 0002](docs/rfc/0002-t1-consensus.md) (consensus before T1), [RFC 0003](docs/rfc/0003-mainnet-fair-launch.md) (mainnet fair-launch draft)
