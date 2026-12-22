@@ -1,6 +1,8 @@
 # Rime
 
-Rime is a quantum-resistant proof-of-work chain written in Rust. It uses a UTXO ledger, RandomX mining and two post-quantum signature schemes: the default address, Vault, requires both ML-DSA-65 and SLH-DSA-128s. A separate optimization contest awards up to 2% of the block subsidy and has no role in fork choice.
+Rime is a quantum-resistant proof-of-work UTXO chain written from scratch in Rust (`edition 2024`, `#![forbid(unsafe_code)]` in `rime-core`). It pairs RandomX v1 CPU mining with dual stateless NIST post-quantum signatures by default: Vault outputs require both `ML-DSA-65` (FIPS 204) and `SLH-DSA-SHAKE-128s` (FIPS 205), over hybrid `X25519 + ML-KEM-768` encrypted P2P transport. A separate 2% optimization contest (`F0`) has zero weight in fork choice.
+
+[Website](https://rime.network) · [Live Explorer](https://rime.network/explorer) · [Desktop Wallet](https://github.com/rime-network/rime-wallet/releases) · [PQ Benchmarks](docs/benchmarks.md) · [L1 Comparison](docs/comparison.md) · [RFC 0003](docs/rfc/0003-mainnet-fair-launch.md) · [Discord](https://discord.gg/rXW9MAfXR)
 
 This release joins the T0 public testnet (`testnet-t0r1`, addresses start with `trime1`). Use a fresh test wallet: T0 may reset, its coins have no value, and the code is unaudited. See [known issues](docs/known-issues.md).
 
@@ -28,6 +30,32 @@ rime node --peer seed.rime.network:9333 --mine miner.wallet --threads 2
 Light mining uses about 256 MiB per thread. Add `--fast` to build a shared 2 GiB dataset on all cores for roughly 6× the speed. The node verifies blocks found in fast mode in light mode before acceptance.
 
 Leave the node running. In each new terminal, use the same directory and repeat the PATH export. Node data defaults to `./testnet-t0r1`. To override it, set the same `RIME_DIR` in every terminal before starting. Wallet paths are separate. Local commands find the running node through its data directory.
+
+## Pool mining and pool RPC
+
+You can mine on compatible `rx/rime` Stratum pools directly from the official open-source Rust `rime` binary (`v0.3.6+`) on macOS, Linux, and Windows with no closed-source miner binaries:
+
+```sh
+rime pool-mine --pool rime.koboldpool.com:4300 --address <your_trime1_addr> --threads 4
+```
+
+Independent community testnet pool: [Kobold Pool](https://koboldpool.com/rime/) (`rime.koboldpool.com:4300` PPLNS / `4310` Solo, testnet only).
+
+To run your own mining pool against a synced local node, attach the built-in JSON-RPC 2.0 server (`getblockchaininfo`, `getblocktemplate`, `submitblock`, `getblockhash`, `getblock`, `validateaddress`):
+
+```sh
+rime pool-rpc --payout <your_trime1_addr> --listen 127.0.0.1:8332 --token-file /path/to/secret
+```
+
+## Benchmarks and protocol comparison
+
+Reproduce release-mode timings for all five active pure-Rust post-quantum signature algorithms (`fips204` + `fips205`) on your own hardware:
+
+```sh
+cargo run --release -p rime-core --example pq_bench
+```
+
+On a single ARM64 core, verifying a full `2,000,000 WU` block of 142 dual-signature Vault transactions (`13,267 B` witness each) takes roughly `290 ms` against a `120 s` target block interval. See [docs/benchmarks.md](docs/benchmarks.md) (and [Discussion #5](https://github.com/rime-network/rime/discussions/5) for x86-64 `vcost` calibration) and [docs/comparison.md](docs/comparison.md) for a side-by-side matrix against Bitcoin, Monero, Kaspa, QRL, and Ethereum.
 
 ## Check balances and send
 
@@ -88,10 +116,11 @@ The faucet at `http://127.0.0.1:8335` pays 10 RIME per claim from the funded Vau
 
 ## More
 
-- [rime.network](https://rime.network) and [@rime_network](https://x.com/rime_network) on X
+- [rime.network](https://rime.network), [Live Explorer](https://rime.network/explorer), [Discord](https://discord.gg/rXW9MAfXR), and [@rime_network](https://x.com/rime_network) on X
+- [PQ Benchmarks](docs/benchmarks.md), [L1 Comparison](docs/comparison.md), and [zero-dependency F0 starter solver](examples/f0_starter.py)
 - [FAQ](docs/faq.md) and [known issues](docs/known-issues.md)
 - [Security policy](SECURITY.md) and [code of conduct](CODE_OF_CONDUCT.md)
-- [Whitepaper](docs/whitepaper.md), [RFC 0001](docs/rfc/0001-public-testnet.md) (public testnet), [RFC 0002](docs/rfc/0002-t1-consensus.md) (consensus before T1)
+- [Whitepaper](docs/whitepaper.md), [RFC 0001](docs/rfc/0001-public-testnet.md) (public testnet), [RFC 0002](docs/rfc/0002-t1-consensus.md) (consensus before T1), [RFC 0003](docs/rfc/0003-mainnet-fair-launch.md) (mainnet fair-launch draft)
 
 ## License
 
