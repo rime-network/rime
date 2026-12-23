@@ -1,5 +1,5 @@
 mod dashboard;
-mod fast;
+pub mod fast;
 mod faucet;
 mod http;
 pub mod keyfile;
