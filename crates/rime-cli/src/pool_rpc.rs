@@ -10,17 +10,23 @@ use rime_chain::pow::Target;
 use rime_core::address;
 use rime_core::hash::H48;
 use std::net::SocketAddr;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Byte offset of the 8-byte little-endian `nonce` inside `Header::encode()` (268 bytes).
 const NONCE_OFFSET: usize = 68;
 /// Allow up to 8 MiB JSON-RPC payloads so full hex-encoded blocks fit comfortably.
 const MAX_RPC_BODY: usize = 8 << 20;
+/// Maximum wait time for a BIP-22 `getblocktemplate` longpoll request before returning.
+const LONGPOLL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Poll interval against the local node loopback socket while waiting for a new tip.
+const LONGPOLL_INTERVAL: Duration = Duration::from_millis(250);
 
 const USAGE: &str = "usage: rime pool-rpc --payout <address> [--listen 127.0.0.1:8332] [--token <secret> | --token-file <path>]
 
 JSON-RPC 2.0 methods on POST /:
   getblockchaininfo              chain height, tip, difficulty, peers, supply
-  getblocktemplate [address]     unsolved block template, RandomX pow_key, target, header_hex, block_hex
+  getblocktemplate [addr|obj]    unsolved template, RandomX pow_key, target, header_hex, block_hex, longpollid
   submitblock <block_hex>        validate and broadcast a solved block
   getblockhash <height>          main-chain block hash at height (for confirmation / orphan checks)
   getblock <hash>                main-chain block metadata, confirmations, and txids (-5 if orphaned/unknown)
@@ -129,13 +135,29 @@ fn handle(req: &Request, default_payout: H48, token: Option<&str>) -> Response {
             Err(e) => rpc_err(&call.id, -32000, &e.to_string()),
         },
         "getblocktemplate" => {
-            let payout = match call.params.first() {
+            let payout_str = call.payout_override.as_deref().or_else(|| call.params.first().map(String::as_str));
+            let payout = match payout_str {
                 Some(addr) if !addr.is_empty() => match parse_payout(addr) {
                     Ok(p) => p,
                     Err(e) => return rpc_err(&call.id, -32602, &e),
                 },
                 _ => default_payout,
             };
+            let longpoll = call
+                .longpollid
+                .as_deref()
+                .or_else(|| call.params.get(1).map(String::as_str))
+                .filter(|s| !s.is_empty());
+            if let Some(lp) = longpoll {
+                let deadline = Instant::now() + LONGPOLL_TIMEOUT;
+                while Instant::now() < deadline {
+                    match node::call(n, &Msg::GetStatus) {
+                        Ok(Msg::Status(s)) if hex(&s.tip) != lp => break,
+                        Ok(Msg::Status(_)) => thread::sleep(LONGPOLL_INTERVAL),
+                        _ => break,
+                    }
+                }
+            }
             match node::call(n, &Msg::GetTemplate(payout)) {
                 Ok(Msg::Template { block, pow_key }) => {
                     let header_bytes = block.header.encode();
@@ -143,10 +165,12 @@ fn handle(req: &Request, default_payout: H48, token: Option<&str>) -> Response {
                     let target_hex = compact_target_be_hex(block.header.target);
                     let diff = Target(block.header.target).work();
                     let cb_val = block.txs.first().and_then(|t| t.tx.outputs.first()).map_or(0, |o| o.value);
+                    let prev_hex = hex(&block.header.prev_id);
                     let res = format!(
-                        "{{\"height\":{},\"previousblockhash\":\"{}\",\"version\":{},\"curtime\":{},\"bits\":\"{:08x}\",\"target\":\"{}\",\"difficulty\":{},\"pow_key\":\"{}\",\"nonce_offset\":{},\"header_hex\":\"{}\",\"block_hex\":\"{}\",\"coinbasevalue\":{},\"tx_count\":{}}}",
+                        "{{\"height\":{},\"previousblockhash\":\"{}\",\"longpollid\":\"{}\",\"version\":{},\"curtime\":{},\"bits\":\"{:08x}\",\"target\":\"{}\",\"difficulty\":{},\"pow_key\":\"{}\",\"nonce_offset\":{},\"header_hex\":\"{}\",\"block_hex\":\"{}\",\"coinbasevalue\":{},\"tx_count\":{}}}",
                         block.header.height,
-                        hex(&block.header.prev_id),
+                        prev_hex,
+                        prev_hex,
                         block.header.version,
                         block.header.time,
                         block.header.target,
@@ -304,9 +328,11 @@ struct RpcCall {
     id: String,
     method: String,
     params: Vec<String>,
+    longpollid: Option<String>,
+    payout_override: Option<String>,
 }
 
-/// Minimal zero-dependency parser for JSON-RPC 2.0 objects (`method`, optional `id`, optional string `params`).
+/// Minimal zero-dependency parser for JSON-RPC 2.0 objects (`method`, optional `id`, optional `params`).
 fn parse_rpc(input: &str) -> Option<RpcCall> {
     let mut p = Parser::new(input);
     p.ws();
@@ -314,6 +340,8 @@ fn parse_rpc(input: &str) -> Option<RpcCall> {
     let mut id = "null".to_string();
     let mut method = None;
     let mut params = vec![];
+    let mut longpollid = None;
+    let mut payout_override = None;
     loop {
         p.ws();
         if p.peek() == Some(b'}') {
@@ -327,7 +355,12 @@ fn parse_rpc(input: &str) -> Option<RpcCall> {
         match key.as_str() {
             "method" => method = Some(p.string()?),
             "id" => id = p.raw_scalar()?,
-            "params" => params = p.param_array()?,
+            "params" => {
+                let (arr, lp, addr) = p.param_array()?;
+                params = arr;
+                longpollid = lp;
+                payout_override = addr;
+            }
             _ => p.skip_value()?,
         }
         p.ws();
@@ -342,7 +375,7 @@ fn parse_rpc(input: &str) -> Option<RpcCall> {
             _ => return None,
         }
     }
-    Some(RpcCall { id, method: method?, params })
+    Some(RpcCall { id, method: method?, params, longpollid, payout_override })
 }
 
 struct Parser<'a> {
@@ -405,21 +438,24 @@ impl<'a> Parser<'a> {
         let slice = std::str::from_utf8(&self.b[start..self.i]).ok()?;
         if slice.is_empty() { None } else { Some(slice.to_string()) }
     }
-    fn param_array(&mut self) -> Option<Vec<String>> {
+    fn param_array(&mut self) -> Option<(Vec<String>, Option<String>, Option<String>)> {
         self.expect(b'[')?;
         let mut out = vec![];
+        let mut longpollid = None;
+        let mut payout_override = None;
         loop {
             self.ws();
             if self.peek() == Some(b']') {
                 self.bump();
-                return Some(out);
+                return Some((out, longpollid, payout_override));
             }
-            let item = if self.peek() == Some(b'"') {
-                self.string()?
+            if self.peek() == Some(b'{') {
+                self.parse_param_object(&mut longpollid, &mut payout_override)?;
+            } else if self.peek() == Some(b'"') {
+                out.push(self.string()?);
             } else {
-                self.raw_scalar()?
-            };
-            out.push(item);
+                out.push(self.raw_scalar()?);
+            }
             self.ws();
             match self.peek() {
                 Some(b',') => {
@@ -427,7 +463,37 @@ impl<'a> Parser<'a> {
                 }
                 Some(b']') => {
                     self.bump();
-                    return Some(out);
+                    return Some((out, longpollid, payout_override));
+                }
+                _ => return None,
+            }
+        }
+    }
+    fn parse_param_object(&mut self, longpollid: &mut Option<String>, payout_override: &mut Option<String>) -> Option<()> {
+        self.expect(b'{')?;
+        loop {
+            self.ws();
+            if self.peek() == Some(b'}') {
+                self.bump();
+                return Some(());
+            }
+            let key = self.string()?;
+            self.ws();
+            self.expect(b':')?;
+            self.ws();
+            match key.as_str() {
+                "longpollid" if self.peek() == Some(b'"') => *longpollid = Some(self.string()?),
+                "address" | "payout" if self.peek() == Some(b'"') => *payout_override = Some(self.string()?),
+                _ => self.skip_value()?,
+            }
+            self.ws();
+            match self.peek() {
+                Some(b',') => {
+                    self.bump();
+                }
+                Some(b'}') => {
+                    self.bump();
+                    return Some(());
                 }
                 _ => return None,
             }
@@ -499,13 +565,17 @@ mod tests {
     #[test]
     fn parses_standard_json_rpc_calls() {
         let c = parse_rpc(r#"{"jsonrpc":"2.0","id":1,"method":"getblocktemplate","params":["trime1abc"]}"#).unwrap();
-        assert_eq!(c, RpcCall { id: "1".into(), method: "getblocktemplate".into(), params: vec!["trime1abc".into()] });
+        assert_eq!(c, RpcCall { id: "1".into(), method: "getblocktemplate".into(), params: vec!["trime1abc".into()], longpollid: None, payout_override: None });
 
         let c2 = parse_rpc(r#"{"id":"req-9","method":"getblockchaininfo"}"#).unwrap();
-        assert_eq!(c2, RpcCall { id: "\"req-9\"".into(), method: "getblockchaininfo".into(), params: vec![] });
+        assert_eq!(c2, RpcCall { id: "\"req-9\"".into(), method: "getblockchaininfo".into(), params: vec![], longpollid: None, payout_override: None });
 
         let c3 = parse_rpc(r#"{"jsonrpc":"2.0","id":7,"method":"getblockhash","params":[4862]}"#).unwrap();
-        assert_eq!(c3, RpcCall { id: "7".into(), method: "getblockhash".into(), params: vec!["4862".into()] });
+        assert_eq!(c3, RpcCall { id: "7".into(), method: "getblockhash".into(), params: vec!["4862".into()], longpollid: None, payout_override: None });
+
+        let c4 = parse_rpc(r#"{"jsonrpc":"2.0","id":8,"method":"getblocktemplate","params":[{"longpollid":"deadbeef","address":"trime1xyz","rules":["segwit"]}]}"#).unwrap();
+        assert_eq!(c4.longpollid.as_deref(), Some("deadbeef"));
+        assert_eq!(c4.payout_override.as_deref(), Some("trime1xyz"));
     }
 
     #[test]

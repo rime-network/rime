@@ -61,17 +61,18 @@ Response `result`:
 ```
 
 ### `getblocktemplate`
-Returns a fresh unsolved block template, the active RandomX key (`pow_key`), the 48-byte big-endian block target, the 268-byte encoded header (`header_hex`), and the full encoded block (`block_hex`). Pass an optional `[address]` parameter to override the default `--payout` address per template (useful for solo pool ports).
+Returns a fresh unsolved block template, the active RandomX key (`pow_key`), the 48-byte big-endian block target, the 268-byte encoded header (`header_hex`), the full encoded block (`block_hex`), and `longpollid` (the current tip hash for BIP-22 long-polling). Pass an optional `[address]` string or BIP-22 object `[{"longpollid":"<prev_tip>","address":"<optional_trime1>"}]` to block up to 30 seconds until a new tip arrives instead of tight polling.
 
 ```bash
 curl -s -H "Authorization: Bearer $(cat /etc/rime/rpc.token)" \
-  -d '{"jsonrpc":"2.0","id":2,"method":"getblocktemplate","params":[]}' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"getblocktemplate","params":[{"longpollid":"<previous_tip_hex>"}]}' \
   http://127.0.0.1:8332/
 ```
 
 Key `result` fields:
 - `height`: block height being mined (`u32`)
 - `previousblockhash`: 48-byte parent block hash (96 hex chars)
+- `longpollid`: 48-byte current tip hash (pass back in `getblocktemplate` to wait up to 30s for the next block)
 - `bits`: compact target (8 hex chars)
 - `target`: full 48-byte big-endian target (96 hex chars)
 - `difficulty`: expected hashes per block (`u64`)
