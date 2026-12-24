@@ -1,0 +1,92 @@
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.Bool use leb
+from std.Bool use Bool, cond, false, true
+from std.Path use ◌≡◌
+
+-- Cryptographic signature families in Rime (`crates/rime-core/src/alg.rs`):
+--   Lattice   = ML-DSA-65 / ML-DSA-87 (NIST FIPS 204)
+--   HashBased = SLH-DSA-SHAKE-128s / 192s / 256s (NIST FIPS 205)
+pub data AlgFamily : Type 0 where
+  Lattice : AlgFamily
+  HashBased : AlgFamily
+
+-- Spend policy AST mirroring `Expr` in `crates/rime-core/src/policy.rs`.
+pub data PolicyExpr : Type 0 where
+  Sig : AlgFamily → PolicyExpr
+  And : PolicyExpr → PolicyExpr → PolicyExpr
+  Or : PolicyExpr → PolicyExpr → PolicyExpr
+  After : ℕ → PolicyExpr
+  Older : ℕ → PolicyExpr
+
+-- Verification environment for a spend attempt.
+pub record SpendEnv : Type 0 where
+  pub lattice_valid : Bool
+  pub hash_valid : Bool
+  pub height : ℕ
+  pub age : ℕ
+
+-- Default Rime Vault policy: requires BOTH ML-DSA-65 (Lattice) AND SLH-DSA-128s (HashBased).
+unfoldable pub vault_policy : PolicyExpr
+vault_policy = And (Sig Lattice) (Sig HashBased)
+
+-- Opt-in Rime Standard policy: daily ML-DSA-65 OR emergency SLH-DSA-128s backup.
+unfoldable pub standard_policy : PolicyExpr
+standard_policy = Or (Sig Lattice) (Sig HashBased)
+
+-- Deterministic spend policy evaluator.
+unfoldable pub eval : PolicyExpr → SpendEnv → Bool
+eval (Sig Lattice) env = env.lattice_valid
+eval (Sig HashBased) env = env.hash_valid
+eval (And x y) env = cond (eval x env) (eval y env) false
+eval (Or x y) env = cond (eval x env) true (eval y env)
+eval (After h) env = leb h env.height
+eval (Older n) env = leb n env.age
+
+-- Theorem 1: A default Vault spend succeeds iff BOTH lattice and hash-based signatures verify.
+pub vault_succeeds_when_both_valid :
+  (env : SpendEnv) →
+  env.lattice_valid ≡ true →
+  env.hash_valid ≡ true →
+  eval vault_policy env ≡ true
+unfolding eval vault_policy
+vault_succeeds_when_both_valid env hl hh = grind
+
+-- Theorem 2 (Post-Quantum Lattice Break Safety):
+-- Even if an attacker completely breaks ML-DSA (forging `lattice_valid = true`),
+-- a default Vault output CANNOT be spent without a valid SLH-DSA hash-based signature.
+pub vault_safe_under_lattice_break :
+  (env : SpendEnv) →
+  env.lattice_valid ≡ true →
+  env.hash_valid ≡ false →
+  eval vault_policy env ≡ false
+unfolding eval vault_policy
+vault_safe_under_lattice_break env hl hh = grind
+
+-- Theorem 3 (Hash-Based Break Safety):
+-- Symmetrically, without a valid ML-DSA signature, a Vault output cannot be spent.
+pub vault_safe_without_lattice :
+  (env : SpendEnv) →
+  env.lattice_valid ≡ false →
+  eval vault_policy env ≡ false
+unfolding eval vault_policy
+vault_safe_without_lattice env hl = grind
+
+-- Theorem 4 (Emergency Recovery under Lattice Sunset):
+-- A Standard output remains spendable via its SLH-DSA backup leaf even when lattice
+-- signatures are disabled (`lattice_valid = false`).
+pub standard_survives_lattice_break :
+  (env : SpendEnv) →
+  env.lattice_valid ≡ false →
+  env.hash_valid ≡ true →
+  eval standard_policy env ≡ true
+unfolding eval standard_policy
+standard_survives_lattice_break env hl hh = grind
+
+-- Theorem 5 (Timelock Enforcement):
+-- Any policy gated by `After lock_h` cannot be spent strictly before `lock_h`.
+pub timelock_blocks_early_spend :
+  (e : PolicyExpr) (lock_h : ℕ) (env : SpendEnv) →
+  env.height < lock_h →
+  eval (And e (After lock_h)) env ≡ false
+unfolding eval
+timelock_blocks_early_spend e lock_h env hlt = grind

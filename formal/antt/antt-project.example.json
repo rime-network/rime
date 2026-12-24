@@ -1,0 +1,8 @@
+{
+  "name": "rime_formal",
+  "mounts": {
+    "std": "/path/to/rattle/antt/lib",
+    "native": "/path/to/rattle/antt/lib/native"
+  },
+  "native-extensions": ["nat"]
+}

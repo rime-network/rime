@@ -1,0 +1,75 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌≤◌
+from native.Bool use leb
+from std.Bool use cond
+from std.Path use refl, ◌≡◌
+
+-- Atomic unit scale: 1 RIME = 100,000,000 atomic units (10^8).
+abbrev pub COIN : ℕ
+COIN = 100000000
+
+-- RFC 0003 mainnet slow-start parameters (7-day linear ramp):
+--   RAMP_BLOCKS = 5,040 blocks (7 days at 120 s target)
+--   START_REWARD = 10 RIME
+--   PEAK_REWARD  = 50 RIME
+--   TAIL_REWARD  = 0.5 RIME (permanent security budget floor)
+abbrev pub RAMP_BLOCKS : ℕ
+RAMP_BLOCKS = 5040
+
+abbrev pub START_REWARD : ℕ
+START_REWARD = 1000000000
+
+abbrev pub PEAK_REWARD : ℕ
+PEAK_REWARD = 5000000000
+
+abbrev pub TAIL_REWARD : ℕ
+TAIL_REWARD = 50000000
+
+-- Exact integer linear ramp formula for blocks 0..=5040:
+--   reward(h) = 10 RIME + (h * 40 RIME) / 5040
+unfoldable pub ramp_reward : ℕ → ℕ
+ramp_reward h = START_REWARD + (h * 4000000000) / RAMP_BLOCKS
+
+-- Effective block subsidy with permanent 0.5 RIME tail floor.
+unfoldable pub with_tail_floor : ℕ → ℕ
+with_tail_floor base = cond (leb base TAIL_REWARD) TAIL_REWARD base
+
+-- Theorem 1 (UTXO Value Conservation):
+-- If outputs + fee == inputs, neither outputs nor fee can exceed total input value.
+pub utxo_conservation_bounds :
+  (in_sum out_sum fee : ℕ) →
+  out_sum + fee ≡ in_sum →
+  (out_sum ≤ in_sum) × (fee ≤ in_sum)
+utxo_conservation_bounds in_sum out_sum fee h = (omega, omega)
+
+-- Theorem 2 (RFC 0003 Slow-Start Endpoints):
+-- Block 0 starts at exactly 10 RIME, and Block 5,040 reaches exactly 50 RIME.
+pub ramp_endpoints :
+  (ramp_reward 0 ≡ START_REWARD) × (ramp_reward RAMP_BLOCKS ≡ PEAK_REWARD)
+unfolding ramp_reward
+ramp_endpoints = (refl, refl)
+
+-- Theorem 3 (RFC 0003 Slow-Start Bounds):
+-- For every block h during the 7-day ramp (h <= 5040), reward stays within [10 RIME, 50 RIME].
+pub ramp_within_bounds :
+  (h : ℕ) →
+  h ≤ RAMP_BLOCKS →
+  (START_REWARD ≤ ramp_reward h) × (ramp_reward h ≤ PEAK_REWARD)
+unfolding ramp_reward
+ramp_within_bounds h hh = (omega, omega)
+
+-- Theorem 4 (RFC 0003 Monotonicity):
+-- The 7-day slow-start ramp is non-decreasing: earlier blocks never earn more than later blocks.
+pub ramp_monotone :
+  (h1 h2 : ℕ) →
+  h1 ≤ h2 →
+  ramp_reward h1 ≤ ramp_reward h2
+unfolding ramp_reward
+ramp_monotone h1 h2 hle = omega
+
+-- Theorem 5 (Permanent Tail Emission Floor):
+-- No matter how many halvings occur, block subsidy never drops below 0.5 RIME.
+pub tail_floor_never_violated :
+  (base : ℕ) →
+  TAIL_REWARD ≤ with_tail_floor base
+unfolding with_tail_floor
+tail_floor_never_violated base = grind
