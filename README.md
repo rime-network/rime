@@ -2,7 +2,7 @@
 
 Rime is a quantum-resistant proof-of-work UTXO chain written from scratch in Rust (`edition 2024`, `#![forbid(unsafe_code)]` in `rime-core`). It pairs RandomX v1 CPU mining with dual stateless NIST post-quantum signatures by default: Vault outputs require both `ML-DSA-65` (FIPS 204) and `SLH-DSA-SHAKE-128s` (FIPS 205), over hybrid `X25519 + ML-KEM-768` encrypted P2P transport. A separate 2% optimization contest (`F0`) has zero weight in fork choice.
 
-[Website](https://rime.network) · [Live Explorer](https://rime.network/explorer) · [Desktop Wallet](https://github.com/rime-network/rime-wallet/releases) · [PQ Benchmarks](docs/benchmarks.md) · [L1 Comparison](docs/comparison.md) · [RFC 0003](docs/rfc/0003-mainnet-fair-launch.md) · [Discord](https://discord.gg/rXW9MAfXR)
+[Website](https://rime.network) · [Live Explorer](https://rime.network/explorer) · [Desktop Wallet](https://github.com/rime-network/rime-wallet/releases) · [AnTT Formal Proofs](formal/antt/README.md) · [PQ Benchmarks](docs/benchmarks.md) · [L1 Comparison](docs/comparison.md) · [RFC 0003](docs/rfc/0003-mainnet-fair-launch.md) · [Discord](https://discord.gg/rXW9MAfXR)
 
 This release joins the T0 public testnet (`testnet-t0r1`, addresses start with `trime1`). Use a fresh test wallet: T0 may reset, its coins have no value, and the code is unaudited. See [known issues](docs/known-issues.md).
 
